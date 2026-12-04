@@ -1,4 +1,12 @@
-"""Binary sensors exposing router state."""
+"""Binary sensors exposing router state.
+
+A problem binary sensor shows ``OK`` while it is off, so every diagnostic
+entity here is named after the check it performs and not after the fault it
+reports: ``Outdoor sensor check: OK`` says the sensor is fine, whereas
+``Outdoor sensor stale: OK`` reads as though it were stale. The device classes,
+the unique ids and the meaning of the on state are unchanged, so an installed
+entry keeps the entity ids it already registered.
+"""
 
 from __future__ import annotations
 
@@ -89,21 +97,21 @@ SENSOR_SPECS: tuple[
     ),
     (
         "conflict",
-        "Conflict",
+        "Conflict check",
         BinarySensorDeviceClass.PROBLEM,
         EntityCategory.DIAGNOSTIC,
         lambda snapshot: bool(snapshot.conflicts),
     ),
     (
         "outdoor_sensor_stale",
-        "Outdoor sensor stale",
+        "Outdoor sensor check",
         BinarySensorDeviceClass.PROBLEM,
         EntityCategory.DIAGNOSTIC,
         lambda snapshot: snapshot.outdoor_stale,
     ),
     (
         "target_mismatch",
-        "Target mismatch",
+        "Targets agree",
         BinarySensorDeviceClass.PROBLEM,
         EntityCategory.DIAGNOSTIC,
         _both_targets_differ,

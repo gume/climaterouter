@@ -485,3 +485,32 @@ async def test_current_temperature_falls_back_to_the_underlying_sensors(hass) ->
     await hass.async_block_till_done()
     state = hass.states.get(coordinator.climate_entity_id)
     assert state.attributes.get("current_temperature") == 19.5
+
+
+async def test_problem_sensors_are_named_after_the_check(hass) -> None:
+    """A problem sensor reads OK when off, so it names the check, not the fault."""
+    entry, _coordinator = await _setup(hass)
+    registry = er.async_get(hass)
+
+    expected = {
+        "conflict": "Conflict check",
+        "outdoor_sensor_stale": "Outdoor sensor check",
+        "target_mismatch": "Targets agree",
+    }
+    for key, name in expected.items():
+        entity_id = registry.async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}_{key}")
+        assert entity_id is not None, key
+        registered = registry.async_get(entity_id)
+        assert registered is not None
+        # The friendly name is the check, so the OK state reads as a pass. The
+        # unique id is untouched, so an installed entry keeps the entity id it
+        # already registered.
+        assert registered.original_name == name
+        assert registered.unique_id == f"{entry.entry_id}_{key}"
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.attributes["friendly_name"] == f"Test Router {name}"
+        # Still a problem sensor, so off renders as "OK" — which is exactly why
+        # the name has to describe the check.
+        assert state.attributes["device_class"] == "problem"
+        assert state.state == STATE_OFF
