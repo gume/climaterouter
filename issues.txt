@@ -98,11 +98,26 @@
   only sees the new friendly names; a fresh entry gets `_conflict_check`, `_outdoor_sensor_check` and
   `_targets_agree`.
 
+- [x] A target that switches itself off (the AC VTherm's auto start/stop, the radiator's inhibition while the DHW
+  charges) took ClimateRouter down with it, because the proxy copied the underlying state, and the router could
+  restart it on the next evaluation.
+  Resolved in 0.13.0. A driven target that reports itself off is recorded as a self stop: the route and the active
+  target are kept, no mode is written to it, the proxy stays on with `hvac_action: off`, the setpoint/preset are
+  still forwarded, and the target is picked up again when it reports itself back. Device stops are not conflicts.
+  A mode command, user move, manual mode or `turn_on` reasserts once; a schedule setpoint does not. The state
+  survives a restart. An inactive target that wakes up is reported as `both_targets_on` and never takes the route.
+- [x] VTherm's `hvac_off_reason` of `none` was read as a guard, and inhibition was not recognised at all.
+  Resolved in 0.13.0. `none`/`unknown`/empty reasons are ignored and `is_inhibited` is picked up as an `inhibit`
+  guard, so a real conflict is no longer hidden and a DHW inhibition is understood.
+
 ## Open
 
-- [ ] Install 0.12.1 in the test HA through the Marketplace, hard-reload the browser, and live-verify: the off
+- [ ] Install 0.13.0 in the test HA through the Marketplace, hard-reload the browser, and live-verify: the off
       preset leaves `climate.climaterouter` on `heat` with `hvac_action: off` while both VTherms are off, a preset
       (`eco`/`comfort`) starts the heating again, a dial move during off mode keeps the value without switching
       anything on, a plain HVAC `off` still turns the proxy off, the same in cooling season, the radiator/AC
       current-temperature fallback, and the new brand images in the integrations list; then check that the three
       health checks read `Conflict check`, `Outdoor sensor check` and `Targets agree`.
+- [ ] Live-verify 0.13.0 with the real VTherms: let the AC auto stop/start and the radiator be inhibited while the
+      DHW charges, and confirm the proxy keeps `heat` with `hvac_action: off`, the route stays, no `hvac_mode` is
+      written until the device returns, the `self_stopped` attribute explains it, and `Conflict check` stays clear.

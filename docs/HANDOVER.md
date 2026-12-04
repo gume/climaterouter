@@ -158,8 +158,9 @@ keeps an implicit manual start out of soft/hard read-only and repairs a stale ru
 **0.12.0** (`0271c34`, `c2ac636`) makes the `off` preset a pure routing state that keeps the proxy on and copies
 nothing, drops the `off_preset_keeps_live_state` option, falls back to the radiator/AC sensor for the current
 temperature, and adopts the shared HomeNet heating brand artwork. **0.12.1** renames the problem sensors after the
-checks they perform, so an `OK` state reads as a pass. None of 0.8.6–0.12.1 has been installed or live-verified
-yet.
+checks they perform, so an `OK` state reads as a pass. **0.13.0** respects a target that switches itself off
+(auto start/stop, window, DHW inhibition, safety): the route and the proxy stay on with `hvac_action: off` and the
+target is picked up again when it returns. None of 0.8.6–0.13.0 has been installed or live-verified yet.
 
 ---
 
@@ -358,6 +359,14 @@ The proxy entity (`climate.py`) delegates to coordinator methods. Important edge
   the command, and `hard` mirrors the real underlying state and dismisses commands. The value is persisted in the
   coordinator store and survives a restart. Manual mode always ignores it: user moves write normally, while
   scheduler/automation moves are always deferred.
+- **A target that stops itself is respected.** VTherm switches a climate off on its own (auto start/stop, window
+  detection, inhibition while the DHW charges, safety, overpowering). `_refresh_self_stops` records a `SelfStop`
+  for a driven target that reports off (or, with a guard, for the decided target too), `async_evaluate` returns
+  early after forwarding only the setpoint and preset, and `_async_start_new` selects a stopped target without
+  writing a mode. The route, `active_target`, the proxy mode and the setpoint are kept, `hvac_action` becomes
+  `off`, no `hvac_mode_mismatch` is reported, and the target is picked up again when it reports itself back. A
+  mode command, a user move, manual mode, boost or `turn_on`/`turn_off` clear the hold; a plain schedule setpoint
+  does not, so the router does not fight the device. See section 8.18.
 - **Off mode (the synthetic `off` preset).** It is a routing state, not a proxy state: `_async_apply_off_preset`
   flips `_off_preset_active` and adapts nothing, `async_evaluate` returns early after `_async_stop_all()`, and the
   entity shows its own desired `heat`/`cool` with `hvac_action: off`. A temperature-only command while off writes
@@ -1297,6 +1306,46 @@ filed names") is the only open item and is intentionally skipped for this batch.
       Implemented in `6247165`.
 - [x] Local suite 217 passed with the HA 2025.1.4 harness; `ruff check .` and `ruff format --check .` clean. Not
       verified in the live instance yet.
+
+### 8.18 0.13.0 respect a target that stops itself
+
+- [x] A target that switches itself off no longer takes the proxy down with it and is no longer restarted on
+      every evaluation. `SelfStop` records the target, the reason and the timestamp; the coordinator keeps the
+      route and the active target, forwards only the setpoint and preset, and reports `hvac_action: off`.
+      Device stops are not conflicts, so `Conflict check` stays clear during auto start/stop, a window, inhibition
+      or a safety stop.
+- [x] `_extract_guard` treats VTherm's `hvac_off_reason`/`hvac_mode_reason` of `none`/`unknown` as "no guard"
+      (previously a literal `none` suppressed every conflict) and picks up `is_inhibited`, so an inhibited
+      radiator is recognised as a guarded stop.
+- [x] Clearing rules: a mode command, a user setpoint/preset, manual mode, boost, `turn_on` and `turn_off` clear
+      the holds and reassert the mode once (`_reasserted` keeps the target out of the hold until its state
+      changes, so the write is not swallowed by the same evaluation). A bare off stays reasserted in manual mode,
+      as before. Schedule setpoints and presets never reassert.
+- [x] Holds survive a restart: `_async_reconcile` seeds `active_targets` from them so no start command is issued
+      after a reload, and the store carries `self_stopped`. A handover that lands on a stopped target selects it
+      without starting it.
+- [x] An inactive target that wakes up (the AC auto-starting while the radiator is the route) does not steal the
+      route and is not interrupted mid-cycle: it is reported as `both_targets_on`, and with
+      `auto_resolve_simultaneous` it is switched off once it is idle. The route is a router decision; a device
+      waking up is not one.
+
+| # | Scenario | Chronology | Router action | Proxy |
+|---|---|---|---|---|
+| 1 | AC auto start/stop while it is the route | route `ac` → VTherm `off`, `hvac_off_reason: auto_start_stop` | hold recorded, no command written, route kept, no conflict | `heat`, `hvac_action: off` |
+| 2 | The device comes back | VTherm `heat`, action `heating` | hold dropped, setpoint/preset forwarded again | `heat`, `heating` |
+| 3 | Radiator inhibited (DHW charging) | VTherm stays `heat`, action idle, `is_inhibited` | hold `inhibit`, no command, no conflict | `heat`, `hvac_action: off` |
+| 4 | Stop reported with reason `none` | driven target `off`, `hvac_off_reason: none` | `none` is not a guard; hold `off`, no restart | `heat`, `hvac_action: off` |
+| 5 | HA restarted during a hold | reload | hold restored, `active_targets` seeded, no start written | `heat`, `hvac_action: off` |
+| 6 | User asks for heat | `set_hvac_mode(heat)` | hold cleared and marked, one `set_hvac_mode: heat` written | `heat` (optimistic) |
+| 7 | Scheduler setpoint during a hold | `set_temperature(22)` | setpoint stored and written, no mode write, hold kept | `heat`, target `22`, `off` |
+| 8 | Cold → mild outdoors during a hold | outdoor `5` → `12` | handover starts the AC; the stopped radiator is not restarted | `ac`, `heating` |
+| 9 | Route moves onto an inhibited radiator | outdoor `12` → `5`, radiator inhibited | AC stopped when idle, radiator selected, no mode written | `radiator`, `hvac_action: off` |
+| 10 | AC wakes up while the radiator heats | AC VTherm `heat`, action `heating` | `both_targets_on` reported, nothing interrupted; off once idle with `auto_resolve_simultaneous` | `heat`, `heating` (radiator) |
+| 11 | Window opens during manual mode | VTherm `off`, `hvac_off_reason: window` | manual mode kept, guard respected, no reassert | `heat`, `hvac_action: off` |
+
+- [x] Scenarios 1–11 are covered by `tests/integration/test_coordinator.py` (11 new tests) plus the `SelfStop`
+      model tests (`342ce9a`); local suite 230 passed with the HA 2025.1.4 harness, `ruff check .` and
+      `ruff format --check .` clean. Not verified in the live instance yet.
 
 ---
 

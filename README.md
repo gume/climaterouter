@@ -81,6 +81,7 @@ user-initiated commands; schedule and automation traffic keeps running. See
 | Off preset | Optional synthetic preset in the **Presets** options section. It switches the underlying climate off and keeps the proxy itself on: nothing is copied, `hvac_mode` stays `heat` and only `hvac_action` becomes `off`, so a scheduler that refuses to start while the climate is off keeps working. A new setpoint only moves the dial; the next live preset (`eco`, `comfort`, …) or mode change starts the active climate again. A real HVAC `off` command still switches the proxy off too. |
 | Temperature-based routing | Outdoor sensor plus optional `select` override; hysteresis and minimum dwell time. |
 | Safe handover | Route change is deferred until the old target is idle; old target is turned off before the new one starts. |
+| Self-stopped targets | When VTherm stops a climate on its own — auto start/stop, window detection, inhibition while the DHW charges, safety — the route and the proxy stay on: nothing is copied or restarted, the proxy keeps `heat` with `hvac_action: off`, the setpoint is still written so it resumes correctly, and the target is picked up again when it reports itself back. A mode command, a user move, manual mode or `turn_on` reasserts the mode once; a schedule setpoint does not, so the two controls do not fight. An inactive target that wakes up is reported (`both_targets_on`) and never takes over the route. |
 | Manual mode | Moving the temperature/preset or `climaterouter.enter_manual_mode` starts proxy-owned manual mode with an optional timer; additional moves do not reset it. While it is active, scheduler/automation moves are remembered but not applied, and `return_to_schedule` (or timer expiry) returns to the latest schedule state. A direct user move on the VTherm card itself is adopted into manual mode. Survives handover/restart. |
 | Observability | Binary sensors and sensors for active target, pending handover, manual mode, boost, stale inputs, conflicts, and last handover. |
 | Conflict detection | Detects direct changes to either VTherm, both-targets-on, unavailable targets, and stale inputs; `monitor` by default, with `reassert`/`adopt` policies and guarded states excluded. |
@@ -116,6 +117,8 @@ only sees the new friendly names.
 - `sensor.climaterouter_boost_remaining` — minutes left in boost (`0` when boost is inactive).
 - `sensor.climaterouter_last_handover` — timestamp of the last completed handover.
 - `sensor.climaterouter_conflict_count` — diagnostic conflict counter.
+- `climate.climaterouter` attributes `self_stopped` / `active_target` — which target stopped itself, why
+  (`auto_start_stop`, `window`, `inhibit`, `safety`, `off`) and since when.
 - `sensor.climaterouter_conflict_detail` / `_target_mismatch_detail` — why a check flags a problem (`none`
   when the check passes), with the raw values as attributes.
 - `select.climaterouter_read_only_mode` — runtime `off` / `soft` / `hard` schedule-write guard.

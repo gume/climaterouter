@@ -127,6 +127,34 @@ While the off preset is active:
 
 The off mode is stored, so a restart does not switch the targets back on.
 
+### VTherm auto start/stop, window detection and inhibition
+
+VTherm can stop a climate on its own: **auto start/stop** when the room is warm enough, **window detection**,
+**inhibition** (for example while the DHW charges) and **safety**/**overpowering**. ClimateRouter leaves those
+decisions alone:
+
+- the route and the active target are kept, so the outdoor routing does not forget where it was;
+- no `hvac_mode` is written to that target while it is stopped, so the router and VTherm do not take turns
+  switching it on and off;
+- the proxy itself stays on: `hvac_mode` keeps `heat` (or `cool`) and only `hvac_action` becomes `off`, so a
+  scheduler that refuses to run while the climate is off keeps working;
+- the setpoint and preset are still written, so the target resumes with the right values;
+- the target is picked up again as soon as it reports itself back, and a restart keeps the state instead of
+  starting it again;
+- `Conflict check` stays clear for these stops: they are device behaviour, not a divergence.
+
+A **mode command** (`set_hvac_mode` with `heat`/`cool`), a **user** setpoint or preset change, entering **manual
+mode**, boost, `turn_on` and `turn_off` clear the hold and reassert the mode once — the user asked for heat, so the
+router asks for it too. A scheduler setpoint or preset does **not**, which is what keeps the two out of a loop.
+`climate.climaterouter` exposes `self_stopped: [{target, reason, since}]` so a dashboard can show why nothing is
+running.
+
+The other direction — an **inactive** target that wakes up by itself (for example the AC VTherm auto-starting while
+the radiator is the route) — never changes the route and is never interrupted mid-cycle. It is reported as
+`both_targets_on`; enable **Turn off the idle target when both are on** (`auto_resolve_simultaneous`) if the router
+should switch such a target off once it is idle. If VTherm keeps waking a target that is not the preferred route,
+turn off auto start/stop on that VTherm and keep it on the one the router drives.
+
 ## 5. Route override
 
 `select.climaterouter_route_override` forces routing without an external helper:
