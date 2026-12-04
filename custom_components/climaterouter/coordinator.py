@@ -90,6 +90,7 @@ from .models import (
     RouteInputs,
     RouterConfig,
     RouterSnapshot,
+    SelfStop,
     SetpointKind,
     Target,
     UnderlyingState,
@@ -132,6 +133,8 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         self._manual_unsub: Any | None = None
         self._off_preset_active = False
         self._off_preset_pending = False
+        self._self_stopped: dict[Target, SelfStop] = {}
+        self._reasserted: set[Target] = set()
         self._boost: BoostState | None = None
         self._boost_unsub: Any | None = None
         self._active_targets: frozenset[Target] = frozenset()
@@ -385,6 +388,90 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         self._off_preset_active = True
         self._off_preset_pending = False
 
+    def _drop_self_stop(self, target: Target, reason: str) -> None:
+        """Forget a self stop for one target."""
+        if self._self_stopped.pop(target, None) is None:
+            return
+        _LOGGER.info("%s: self stop cleared (%s)", target.value, reason)
+        self._store.async_delay_save(self._data_to_save, 1)
+
+    def _clear_self_stops(self, reason: str) -> None:
+        """Forget every self stop after a deliberate router command.
+
+        The cleared targets are remembered until their state changes again, so
+        the command is actually written before the next evaluation could read
+        the still-unchanged state as a fresh self stop.
+        """
+        for target in list(self._self_stopped):
+            self._drop_self_stop(target, reason)
+            self._reasserted.add(target)
+
+    def _refresh_self_stops(self, now: datetime, candidates: frozenset[Target]) -> None:
+        """Track targets that stopped themselves under a live route.
+
+        VTherm stops a climate on its own (auto start/stop, window detection,
+        inhibition while the DHW charges, safety, overpowering). The router
+        keeps the route and the target, stops commanding a mode, and waits for
+        the target to come back, so both controls do not fight and legitimate
+        device behaviour is not reported as a conflict.
+        """
+        if self._desired.hvac_mode not in (HVAC_HEAT, HVAC_COOL):
+            self._clear_self_stops("not heating or cooling")
+            return
+        if self._handover_state not in (
+            HandoverState.STEADY,
+            HandoverState.BOOST,
+            HandoverState.OFF,
+        ):
+            # A handover commands the targets itself; do not read its own off
+            # command as a self stop.
+            return
+
+        for target in list(self._self_stopped):
+            state = self._states[target]
+            live = state.available and state.hvac_mode not in (None, HVAC_OFF)
+            if not state.available or (live and not state.guard):
+                self._drop_self_stop(target, "resumed" if live else "unavailable")
+
+        for target in self._configured_targets():
+            state = self._states[target]
+            if state.hvac_mode not in (None, HVAC_OFF) and not state.guard:
+                self._reasserted.discard(target)
+
+        for target in self._configured_targets():
+            if target in self._self_stopped or target not in candidates:
+                continue
+            if target in self._reasserted:
+                # A command was just written for it; let it react before
+                # deciding that it stopped itself again.
+                continue
+            state = self._states[target]
+            if not state.available:
+                continue
+            if state.hvac_mode not in (None, HVAC_OFF) and not state.guard:
+                continue
+            reason = state.guard
+            if reason is None:
+                if target not in self._active_targets:
+                    # A target that was never driven is simply off; the router
+                    # still has to start it. Only a target it drives and that
+                    # goes off by itself counts as a self stop.
+                    continue
+                if self._manual is not None:
+                    # Manual mode stays authoritative for a bare off command:
+                    # it reasserts the mode. A guard is always respected,
+                    # because VTherm reports one when it stopped the target on
+                    # purpose (window, inhibition, auto start/stop, safety).
+                    continue
+            reason = reason or "off"
+            self._self_stopped[target] = SelfStop(target=target, reason=reason, since=now)
+            _LOGGER.info(
+                "Keeping the route: %s stopped itself (%s) and is not restarted",
+                target.value,
+                reason,
+            )
+            self._store.async_delay_save(self._data_to_save, 1)
+
     async def _async_apply_off_preset(self, context: Context | None) -> None:
         """Apply the synthetic off preset to the underlying climates."""
         if not self.config.off_preset_enabled:
@@ -438,6 +525,10 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             self._apply_setpoint(self._baseline, temperature=temperature, preset_mode=None)
             await self._async_command_received()
             return
+        if hvac_mode is not None or self._is_user_context(context):
+            # A mode command or a user move is a deliberate request for heat,
+            # so it reasserts the mode once instead of waiting for the target.
+            self._clear_self_stops("command")
         self._clear_off_preset()
 
         from_user = self._is_user_context(context)
@@ -536,6 +627,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         self._ensure_unlocked(context)
         if hvac_mode not in MODES:
             raise HomeAssistantError(f"Unsupported HVAC mode: {hvac_mode}")
+        self._clear_self_stops("mode command")
         self._clear_off_preset()
         from_user = self._is_user_context(context)
         defer = self._defers_schedule_command(context)
@@ -570,6 +662,8 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         if preset_mode == PRESET_OFF:
             await self._async_apply_off_preset(context)
             return
+        if self._is_user_context(context):
+            self._clear_self_stops("command")
         self._clear_off_preset()
         if self._manual is not None and self._is_user_context(context):
             self._apply_setpoint(self._manual.desired, temperature=None, preset_mode=preset_mode)
@@ -612,6 +706,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
     async def async_turn_on(self, context: Context | None = None) -> None:
         """Turn the proxy on in the last known (or heat) mode."""
         self._ensure_unlocked(context)
+        self._clear_self_stops("turn on")
         self._clear_off_preset()
         if self._baseline.hvac_mode in (None, HVAC_OFF):
             self._baseline.hvac_mode = HVAC_HEAT
@@ -632,6 +727,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
     async def async_turn_off(self, context: Context | None = None) -> None:
         """Turn everything off immediately."""
         self._ensure_unlocked(context)
+        self._clear_self_stops("turn off")
         self._clear_off_preset()
         if not self._defers_schedule_command(context):
             self._end_manual("off")
@@ -771,6 +867,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         """Start manual mode, preserving an existing timer when updating."""
         self._ensure_unlocked(context)
         now = dt_util.utcnow()
+        self._clear_self_stops("manual mode")
         self._ensure_manual_baseline()
 
         if self._manual is None:
@@ -829,6 +926,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         desired: DesiredState,
     ) -> None:
         """Create manual mode from a UI move without awaiting evaluation."""
+        self._clear_self_stops("manual mode")
         self._ensure_manual_baseline()
         duration = self.config.default_manual_minutes
         timer = duration if duration > 0 else None
@@ -1126,6 +1224,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         ):
             raise HomeAssistantError("Cannot start boost while a handover is pending")
 
+        self._clear_self_stops("boost")
         self._clear_off_preset()
 
         for target in self._configured_targets():
@@ -1344,6 +1443,11 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
                 if result is None:
                     continue
                 ctype, expected, actual = result
+                if ctype == "hvac_mode_mismatch" and compare_target in self._self_stopped:
+                    # The target stopped itself; that is device behaviour, not
+                    # a conflict, and the router deliberately does not correct
+                    # it.
+                    continue
                 if (
                     self.config.conflict_policy == "adopt"
                     and not boost
@@ -1627,7 +1731,22 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
                 self._publish()
                 return
 
+            self._refresh_self_stops(dt_util.utcnow(), frozenset(self._active_targets | {target}))
+
             await self._async_refresh_conflicts()
+
+            if target in self._self_stopped and target in self._active_targets:
+                # The selected target stopped itself. Keep it as the active
+                # target so the route and the proxy stay on, forward only the
+                # setpoint and preset, and never fight its own decision: it
+                # resumes on its own and is picked up again from there.
+                self._active_targets = frozenset({target})
+                self._pending_target = None
+                self._handover_state = HandoverState.STEADY
+                self._route_reason = decision.reason
+                await self._async_forward_desired(target, include_mode=False)
+                self._publish()
+                return
 
             if (
                 not explicit
@@ -1880,6 +1999,18 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
     async def _async_start_new(self, target: Target) -> None:
         """Configure the new target and mark the handover complete."""
         mode = self._desired.hvac_mode or HVAC_HEAT
+        if target in self._self_stopped:
+            # The route moved to a target that stopped itself. It becomes the
+            # active target so the route is explained, but no mode is forced:
+            # it resumes on its own and is configured from then on.
+            self._active_targets = frozenset({target})
+            self._pending_target = None
+            self._handover_state = HandoverState.STEADY
+            self._last_route = target
+            await self._async_forward_desired(target, include_mode=False)
+            return
+
+        self._drop_self_stop(target, "router started it")
         capability = self._states[target].capability
         if not capability.available or not capability.can_handle(mode):
             self._handover_state = HandoverState.CONFLICT
@@ -2048,12 +2179,21 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             return
         self._idle_bypass_applied = True
 
-    async def _async_forward_desired(self, target: Target) -> None:
-        """Forward the latest desired state to the active target."""
+    async def _async_forward_desired(self, target: Target, *, include_mode: bool = True) -> None:
+        """Forward the latest desired state to the active target.
+
+        ``include_mode`` is off for a target that stopped itself: its setpoint
+        and preset are still written so it resumes with the right values, but
+        no mode is forced onto it.
+        """
         state = self._states[target]
         desired = self._desired
 
-        if desired.hvac_mode not in (None, HVAC_OFF) and state.hvac_mode != desired.hvac_mode:
+        if (
+            include_mode
+            and desired.hvac_mode not in (None, HVAC_OFF)
+            and state.hvac_mode != desired.hvac_mode
+        ):
             await self._async_climate_call(
                 target, "set_hvac_mode", {"hvac_mode": desired.hvac_mode}
             )
@@ -2096,6 +2236,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
 
     async def _async_stop_all(self) -> None:
         """Turn off every target that is not already off."""
+        self._clear_self_stops("router stopped everything")
         for target in self._configured_targets():
             if not self._states[target].is_off and self._states[target].available:
                 try:
@@ -2132,12 +2273,18 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
                     self._last_route = active[0] if active else None
                     self._handover_state = HandoverState.STEADY
             else:
-                self._active_targets = frozenset()
-                self._handover_state = (
-                    HandoverState.OFF
-                    if self._desired.hvac_mode in (None, HVAC_OFF)
-                    else HandoverState.STEADY
+                restored = frozenset(
+                    target for target in self._self_stopped if target in self._configured_targets()
                 )
+                if self._desired.hvac_mode in (None, HVAC_OFF):
+                    self._active_targets = frozenset()
+                    self._handover_state = HandoverState.OFF
+                else:
+                    # A restored self stop stays the active target: the router
+                    # keeps the route and does not restart a target that
+                    # stopped itself before the restart.
+                    self._active_targets = restored
+                    self._handover_state = HandoverState.STEADY
 
             self._ready = True
             self._publish()
@@ -2199,6 +2346,12 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         """Schedule evaluation, coalescing bursts of state changes."""
         self._refresh_inputs()
         self._remember_event_source(event)
+        new_state = event.data.get("new_state")
+        changed = self._target_for_entity(new_state.entity_id if new_state else None)
+        if changed is not None:
+            # The target reacted to the reasserted command (or reported itself
+            # again): a new self stop may be recorded from now on.
+            self._reasserted.discard(changed)
         self._adopt_user_target_change(event)
         if not self._ready:
             self._publish()
@@ -2552,6 +2705,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             hvac_modes=tuple(hvac_modes),
             preset_modes=tuple(sorted(presets)),
             off_preset_active=self._off_preset_active,
+            self_stopped=tuple(self._self_stopped.values()),
             fan_modes=ac.fan_modes if Target.AC in configured else (),
             min_temp=active_state.min_temp or 7.0,
             max_temp=active_state.max_temp or 35.0,
@@ -2652,6 +2806,14 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             self._off_preset_active = self.config.off_preset_enabled
         if data.get("off_preset_pending") is True and self._manual is not None:
             self._off_preset_pending = self.config.off_preset_enabled
+        restored_stops = data.get("self_stopped")
+        if isinstance(restored_stops, list):
+            for entry in restored_stops:
+                if not isinstance(entry, dict):
+                    continue
+                stop = SelfStop.from_dict(entry)
+                if stop is not None and stop.target in self.config.configured_targets:
+                    self._self_stopped[stop.target] = stop
         self._sync_desired()
         last_route = data.get("last_route")
         if last_route in (Target.RADIATOR.value, Target.AC.value):
@@ -2682,6 +2844,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             "manual_mode": self._manual.to_dict() if self._manual is not None else None,
             "off_preset_active": self._off_preset_active,
             "off_preset_pending": self._off_preset_pending,
+            "self_stopped": [stop.to_dict() for stop in self._self_stopped.values()],
             "boost": self._boost.to_dict() if self._boost is not None else None,
             "last_route": self._last_route.value if self._last_route else None,
             "last_handover": (self._last_handover.isoformat() if self._last_handover else None),
@@ -2705,21 +2868,33 @@ def _ha_temperature_unit(hass: HomeAssistant) -> UnitOfTemperature:
         return UnitOfTemperature.CELSIUS
 
 
+def _guard_is_noop(reason: object) -> bool:
+    """Return whether a reported VTherm reason means "nothing to report"."""
+    return str(reason).strip().lower() in ("", "none", "unknown", "0", "false")
+
+
 def _extract_guard(attrs: dict[str, Any]) -> str | None:
     specific = attrs.get("specific_states") or {}
     if isinstance(specific, dict):
         for key in ("hvac_mode_reason", "hvac_off_reason"):
             reason = specific.get(key)
-            if reason:
+            # VTherm reports "none" when nothing holds it back; treating that
+            # as a guard would suppress every conflict.
+            if reason and not _guard_is_noop(reason):
                 return str(reason)
     for key, label in (
         ("window_state", "window"),
         ("window_auto_state", "window"),
         ("safety_state", "safety"),
         ("overpowering_state", "power"),
+        # Inhibition (for example while the DHW charges) keeps the target off
+        # without being a fault of the router.
+        ("is_inhibited", "inhibit"),
     ):
         if attrs.get(key) in (STATE_ON, "on", True):
             return label
+    if specific.get("is_inhibited") is True:
+        return "inhibit"
     preset = attrs.get(ATTR_PRESET_MODE)
     if preset in ("power", "safety"):
         return str(preset)

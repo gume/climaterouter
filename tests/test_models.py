@@ -14,6 +14,7 @@ from climaterouter.models import (
     ManualMode,
     RouterConfig,
     RouterSnapshot,
+    SelfStop,
     SetpointKind,
     Target,
     UnderlyingState,
@@ -411,3 +412,33 @@ def test_target_mismatch_reasons_describe_setpoint_and_preset_differences() -> N
     )
     assert matching.target_mismatch_reasons() == ()
     assert RouterSnapshot().target_mismatch_reasons() == ()
+
+
+def test_self_stop_serialization_round_trips() -> None:
+    now = datetime.now(timezone.utc)  # noqa: UP017
+    stop = SelfStop(target=Target.AC, reason="auto_start_stop", since=now)
+    assert SelfStop.from_dict(stop.to_dict()) == stop
+
+    # Bad data is tolerated, and a bare entry means "it just reports off".
+    assert SelfStop.from_dict({"target": "boiler"}) is None
+    plain = SelfStop.from_dict({"target": "ac"})
+    assert plain is not None
+    assert plain.reason == "off"
+    assert plain.since is None
+
+
+def test_snapshot_exposes_the_active_self_stop() -> None:
+    stop = SelfStop(target=Target.RADIATOR, reason="inhibit")
+    snapshot = RouterSnapshot(
+        desired=DesiredState(hvac_mode="heat"),
+        active_targets=frozenset({Target.RADIATOR}),
+        self_stopped=(stop,),
+    )
+
+    assert snapshot.self_stopped_targets == frozenset({Target.RADIATOR})
+    assert snapshot.self_stop(Target.RADIATOR) is stop
+    assert snapshot.self_stop(Target.AC) is None
+    assert snapshot.active_self_stop is stop
+
+    idle = RouterSnapshot(active_targets=frozenset({Target.AC}), self_stopped=(stop,))
+    assert idle.active_self_stop is None

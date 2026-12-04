@@ -41,6 +41,7 @@ def _serialize_snapshot(snapshot: RouterSnapshot) -> dict[str, Any]:
         "desired": snapshot.desired.to_dict(),
         "manual_mode": snapshot.manual_mode.to_dict() if snapshot.manual_mode else None,
         "off_preset_active": snapshot.off_preset_active,
+        "self_stopped": [stop.to_dict() for stop in snapshot.self_stopped],
         "boost_until": snapshot.boost_until.isoformat() if snapshot.boost_until else None,
         "boost_targets": sorted(target.value for target in snapshot.boost_targets),
         "outdoor_temperature": snapshot.outdoor_temperature,

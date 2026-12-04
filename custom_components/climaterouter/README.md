@@ -31,7 +31,7 @@ calls `versatile_thermostat.lock`/`unlock` on the card entity, which a proxy can
 
 | Entity | Purpose |
 |---|---|
-| `climate.<name>` | Proxy thermostat used by Scheduler and the UI. |
+| `climate.<name>` | Proxy thermostat used by Scheduler and the UI. Its `self_stopped` attribute lists targets that stopped themselves, with the VTherm reason (`auto_start_stop`, `window`, `inhibit`, `safety`, `off`) and since when. |
 | `sensor.<name>_active_target` | `radiator`, `ac`, `both` or `none`. |
 | `sensor.<name>_pending_target` | Target waiting for the old one to become idle. |
 | `sensor.<name>_route_reason` | Why the current route was chosen. |
@@ -57,6 +57,15 @@ calls `versatile_thermostat.lock`/`unlock` on the card entity, which a proxy can
 | `lock.<name>_lock` | Optional accidental-touch UI lock (user commands only). |
 | `binary_sensor.<name>_outdoor_sensor_check` | Outdoor temperature is missing, unusable or stale (diagnostic). |
 | `sensor.<name>_outdoor_temperature` | Outdoor value the router used. |
+
+When the selected target stops itself (VTherm auto start/stop, window detection, inhibition while the DHW
+charges, safety), the router keeps the route and the active target, writes no mode to that target, and the proxy
+stays on with `hvac_action: off`. Setpoint and preset changes are still written, so the target resumes with the
+right values, and the target is picked up again as soon as it reports itself back. A mode command, a user move,
+manual mode, boost or `turn_on` reasserts the mode once; a scheduler setpoint or preset does not. A restart keeps
+the hold instead of starting the target again. An inactive target that wakes up is reported as
+`both_targets_on` without interrupting the active target, and is switched off once idle when
+`auto_resolve_simultaneous` is enabled.
 
 A problem sensor reads `OK` while it is off, so the health checks are named after the check they perform and
 not after the fault they report (`Outdoor sensor check: OK`, not `Outdoor sensor stale: OK`). The device

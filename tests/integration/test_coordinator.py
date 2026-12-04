@@ -2178,3 +2178,377 @@ async def test_single_climate_routes_to_the_only_target(hass) -> None:
     assert HVAC_COOL not in coordinator.data.hvac_modes
     assert calls
     assert {call.data["entity_id"] for call in calls} == {RADIATOR}
+
+
+def _thermostat_state(
+    hvac_mode: str,
+    *,
+    temperature: float | None = 21,
+    action: str | None = None,
+    guard: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return the attributes of a fake VTherm in one state."""
+    attrs: dict[str, Any] = {
+        "hvac_modes": [HVAC_HEAT, HVAC_COOL],
+        "min_temp": 7,
+        "max_temp": 35,
+        "current_temperature": 19.5,
+    }
+    if temperature is not None:
+        attrs["temperature"] = temperature
+    if action is not None:
+        attrs["hvac_action"] = action
+    if guard is not None:
+        attrs["specific_states"] = guard
+    return attrs
+
+
+async def _start_radiator_heating(hass, coordinator) -> None:
+    """Start the radiator and let the fake VTherm report that it is heating."""
+    await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
+    await hass.async_block_till_done()
+    hass.states.async_set(RADIATOR, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="heating"))
+    await hass.async_block_till_done()
+
+
+async def test_auto_stopped_target_keeps_the_route_and_the_proxy_on(hass) -> None:
+    """A target that auto-stops keeps the route; the proxy stays on and idles."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    await _start_radiator_heating(hass, coordinator)
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+    calls_mode.clear()
+
+    # VTherm's auto start/stop switches the radiator off on its own.
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "auto_start_stop"}),
+    )
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    # Nothing is written and nothing is restarting the target.
+    assert calls_mode == []
+    assert coordinator.data.self_stopped_targets == frozenset({Target.RADIATOR})
+    assert coordinator.data.self_stopped[0].reason == "auto_start_stop"
+    # The route and the active target are preserved.
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+    assert coordinator.data.route_reason in ("outdoor_cold", "hysteresis")
+    # A legitimate device stop is not a conflict.
+    assert coordinator.data.conflicts == ()
+
+    climate = hass.states.get(coordinator.climate_entity_id)
+    assert climate is not None
+    assert climate.state == HVAC_HEAT
+    assert climate.attributes["hvac_action"] == "off"
+    assert climate.attributes["active_target"] == "radiator"
+    assert climate.attributes["self_stopped"] == [
+        {
+            "target": "radiator",
+            "reason": "auto_start_stop",
+            "since": climate.attributes["self_stopped"][0]["since"],
+        }
+    ]
+
+
+async def test_auto_stopped_target_resumes_by_itself(hass) -> None:
+    """When the target comes back the router picks it up again."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    await _start_radiator_heating(hass, coordinator)
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "auto_start_stop"}),
+    )
+    await hass.async_block_till_done()
+    assert coordinator.data.self_stopped_targets == frozenset({Target.RADIATOR})
+
+    # VTherm's auto start brings it back.
+    hass.states.async_set(RADIATOR, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="heating"))
+    await hass.async_block_till_done()
+
+    assert coordinator.data.self_stopped == ()
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+    climate = hass.states.get(coordinator.climate_entity_id)
+    assert climate is not None
+    assert climate.state == HVAC_HEAT
+    assert climate.attributes["hvac_action"] == "heating"
+
+
+async def test_inhibited_radiator_keeps_the_route_without_commands(hass) -> None:
+    """An inhibited radiator (DHW charging) is not restarted and not a conflict."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    await _start_radiator_heating(hass, coordinator)
+    calls_mode.clear()
+
+    # VTherm inhibition keeps the thermostat in heat but stops the device.
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_HEAT,
+        _thermostat_state(
+            HVAC_HEAT,
+            action="idle",
+            guard={"is_inhibited": True, "hvac_mode_reason": "none"},
+        ),
+    )
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    assert calls_mode == []
+    assert coordinator.data.self_stopped[0].reason == "inhibit"
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+    assert coordinator.data.conflicts == ()
+    climate = hass.states.get(coordinator.climate_entity_id)
+    assert climate is not None
+    assert climate.state == HVAC_HEAT
+    assert climate.attributes["hvac_action"] == "off"
+
+
+async def test_dhw_inhibition_that_switches_the_mode_off_is_kept(hass) -> None:
+    """A reason of "none" is not a guard; a plain off of a driven target is kept."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    await _start_radiator_heating(hass, coordinator)
+
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "none"}),
+    )
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    # "none" is not a guard, but the target was being driven and stopped
+    # itself, so it is still respected instead of being restarted.
+    assert coordinator.data.self_stopped[0].reason == "off"
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+
+
+async def test_auto_stopped_target_is_not_restarted_after_a_restart(hass) -> None:
+    """A restart keeps the hold instead of starting the target again."""
+    entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    await _start_radiator_heating(hass, coordinator)
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "auto_start_stop"}),
+    )
+    await hass.async_block_till_done()
+    calls_mode.clear()
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    reloaded = entry.runtime_data
+    assert reloaded is not coordinator
+    assert reloaded.data.self_stopped_targets == frozenset({Target.RADIATOR})
+    assert reloaded.data.active_targets == frozenset({Target.RADIATOR})
+    assert [call.data for call in calls_mode if call.data.get("hvac_mode") == HVAC_HEAT] == []
+
+
+async def test_mode_command_reasserts_a_self_stopped_target(hass) -> None:
+    """A mode command is a deliberate request and starts the target again."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    await _start_radiator_heating(hass, coordinator)
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "auto_start_stop"}),
+    )
+    await hass.async_block_till_done()
+    assert coordinator.data.self_stopped_targets == frozenset({Target.RADIATOR})
+    calls_mode.clear()
+
+    await coordinator.async_set_hvac_mode(HVAC_HEAT, context=USER)
+    await hass.async_block_till_done()
+
+    assert coordinator.data.self_stopped == ()
+    assert any(
+        call.data.get("entity_id") == RADIATOR and call.data.get("hvac_mode") == HVAC_HEAT
+        for call in calls_mode
+    )
+
+
+async def test_scheduler_setpoint_does_not_fight_a_self_stopped_target(hass) -> None:
+    """A schedule setpoint updates the value without restarting the target."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    calls_temp = async_mock_service(hass, "climate", "set_temperature")
+    await _start_radiator_heating(hass, coordinator)
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "auto_start_stop"}),
+    )
+    await hass.async_block_till_done()
+    calls_mode.clear()
+    calls_temp.clear()
+
+    await coordinator.async_set_temperature(temperature=22)
+    await hass.async_block_till_done()
+
+    assert calls_mode == []
+    assert coordinator.data.self_stopped_targets == frozenset({Target.RADIATOR})
+    assert coordinator.data.desired.target_temperature == 22
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+
+
+async def test_auto_stopped_target_moves_the_route_when_outdoor_changes(hass) -> None:
+    """A hold does not pin the route: a warmer outdoor sensor hands over."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    await _start_radiator_heating(hass, coordinator)
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "auto_start_stop"}),
+    )
+    await hass.async_block_till_done()
+    calls_mode.clear()
+
+    hass.states.async_set(OUTDOOR, "12.0", {"unit_of_measurement": "°C"})
+    await hass.async_block_till_done()
+    await coordinator.async_recalculate()
+    await hass.async_block_till_done()
+    # The AC VTherm confirms the start the router asked for.
+    hass.states.async_set(AC, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="heating"))
+    await hass.async_block_till_done()
+
+    assert coordinator.data.active_targets == frozenset({Target.AC})
+    assert any(
+        call.data.get("entity_id") == AC and call.data.get("hvac_mode") == HVAC_HEAT
+        for call in calls_mode
+    )
+    # The stopped radiator is not restarted, and its own stop is remembered.
+    assert [
+        call.data
+        for call in calls_mode
+        if call.data.get("entity_id") == RADIATOR and call.data.get("hvac_mode") == HVAC_HEAT
+    ] == []
+    assert coordinator.data.self_stopped_targets == frozenset({Target.RADIATOR})
+
+
+async def test_route_moves_to_an_inhibited_target_without_starting_it(hass) -> None:
+    """Handing over to an inhibited target does not force it on."""
+    _entry, coordinator = await _setup(hass, outdoor=12.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
+    await hass.async_block_till_done()
+    hass.states.async_set(AC, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="heating"))
+    await hass.async_block_till_done()
+    assert coordinator.data.active_targets == frozenset({Target.AC})
+
+    # The radiator is inhibited while the DHW charges, and it gets colder.
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"is_inhibited": True}),
+    )
+    hass.states.async_set(OUTDOOR, "5.0", {"unit_of_measurement": "°C"})
+    await hass.async_block_till_done()
+    calls_mode.clear()
+    await coordinator.async_recalculate()
+    await hass.async_block_till_done()
+
+    # The handover waits for the AC to idle, and nothing forces the radiator on.
+    assert coordinator.data.handover_state.value == "pending"
+    assert coordinator.data.pending_target is Target.RADIATOR
+    assert coordinator.data.self_stopped[0].reason == "inhibit"
+    assert [call.data for call in calls_mode if call.data.get("hvac_mode") == HVAC_HEAT] == []
+
+    # The AC goes idle, the router stops it, and the handover completes with
+    # the inhibited target selected but never switched on.
+    hass.states.async_set(AC, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="idle"))
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+    hass.states.async_set(AC, HVAC_OFF, _thermostat_state(HVAC_OFF))
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+    assert coordinator.data.self_stopped_targets == frozenset({Target.RADIATOR})
+    assert [call.data for call in calls_mode if call.data.get("hvac_mode") == HVAC_HEAT] == []
+    assert any(
+        call.data.get("entity_id") == AC and call.data.get("hvac_mode") == HVAC_OFF
+        for call in calls_mode
+    )
+
+
+async def test_woken_inactive_target_does_not_steal_the_route(hass, monkeypatch) -> None:
+    """An inactive target that wakes up is reported, not adopted or interrupted."""
+    from custom_components.climaterouter import coordinator as coordinator_module
+
+    _entry, coordinator = await _setup(hass, outdoor=5.0, auto_resolve_simultaneous=True)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    await _start_radiator_heating(hass, coordinator)
+    calls_mode.clear()
+
+    # Move past the settle window that follows the router's own writes.
+    base = coordinator_module.dt_util.utcnow()
+    clock = {"now": base + timedelta(seconds=30)}
+    monkeypatch.setattr(coordinator_module.dt_util, "utcnow", lambda: clock["now"])
+
+    # The AC VTherm auto-starts on its own while the radiator heats.
+    hass.states.async_set(AC, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="heating"))
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    # The route stays, the radiator keeps heating, and nothing is cut mid-run.
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+    assert calls_mode == []
+    assert "both_targets_on" in {conflict.type for conflict in coordinator.data.conflicts}
+
+    # Once the intruder is idle it is switched off and the route is untouched.
+    hass.states.async_set(AC, HVAC_HEAT, _thermostat_state(HVAC_HEAT, action="idle"))
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    assert any(
+        call.data.get("entity_id") == AC and call.data.get("hvac_mode") == HVAC_OFF
+        for call in calls_mode
+    )
+    assert not any(
+        call.data.get("entity_id") == RADIATOR and call.data.get("hvac_mode") == HVAC_OFF
+        for call in calls_mode
+    )
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+
+
+async def test_window_guard_is_respected_even_in_manual_mode(hass) -> None:
+    """Manual mode reasserts a bare off, but not a guarded window stop."""
+    _entry, coordinator = await _setup(hass, outdoor=5.0)
+    calls_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    await _start_radiator_heating(hass, coordinator)
+    await coordinator.async_enter_manual_mode(temperature=22, context=USER)
+    await hass.async_block_till_done()
+    calls_mode.clear()
+
+    hass.states.async_set(
+        RADIATOR,
+        HVAC_OFF,
+        _thermostat_state(HVAC_OFF, guard={"hvac_off_reason": "window"}),
+    )
+    await hass.async_block_till_done()
+    await coordinator.async_evaluate()
+    await hass.async_block_till_done()
+
+    assert coordinator.data.manual_mode is not None
+    assert coordinator.data.self_stopped[0].reason == "window"
+    assert [call.data for call in calls_mode if call.data.get("hvac_mode") == HVAC_HEAT] == []

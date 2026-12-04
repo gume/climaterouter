@@ -365,6 +365,53 @@ class BoostState:
 
 
 @dataclass(frozen=True)
+class SelfStop:
+    """A target the router wants that switched itself off.
+
+    VTherm stops a climate on its own: auto start/stop when the room is warm
+    enough, window detection, inhibition while the DHW charges, safety or
+    overpowering. Such a stop is not the router's decision, so the route and
+    the active target are kept and the router waits for the target to come
+    back instead of forcing a mode onto it. ``reason`` is the guard VTherm
+    reported, or ``off`` when it only reports the off mode.
+    """
+
+    target: Target
+    reason: str = "off"
+    since: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize for the store, diagnostics, and attributes."""
+        return {
+            "target": self.target.value,
+            "reason": self.reason,
+            "since": self.since.isoformat() if self.since else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SelfStop | None:
+        """Deserialize a self stop, tolerating bad data."""
+        raw_target = data.get("target")
+        if raw_target not in {candidate.value for candidate in Target}:
+            return None
+        since: datetime | None = None
+        raw_since = data.get("since")
+        if isinstance(raw_since, str):
+            try:
+                parsed = datetime.fromisoformat(raw_since)
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed.tzinfo is not None:
+                since = parsed
+        reason = data.get("reason")
+        return cls(
+            target=Target(raw_target),
+            reason=str(reason) if reason else "off",
+            since=since,
+        )
+
+
+@dataclass(frozen=True)
 class Conflict:
     """One detected divergence from the expected state."""
 
@@ -425,6 +472,7 @@ class RouterSnapshot:
     hvac_modes: tuple[str, ...] = (HVAC_OFF, HVAC_HEAT)
     preset_modes: tuple[str, ...] = ("none", PRESET_OFF)
     off_preset_active: bool = False
+    self_stopped: tuple[SelfStop, ...] = ()
     fan_modes: tuple[str, ...] = ()
     min_temp: float = 7.0
     max_temp: float = 35.0
@@ -445,6 +493,26 @@ class RouterSnapshot:
         if self.active_targets:
             return next(iter(self.active_targets)).value
         return "none"
+
+    @property
+    def self_stopped_targets(self) -> frozenset[Target]:
+        """Return the targets that switched themselves off."""
+        return frozenset(stop.target for stop in self.self_stopped)
+
+    def self_stop(self, target: Target | None) -> SelfStop | None:
+        """Return the self stop of one target, if it has one."""
+        for stop in self.self_stopped:
+            if stop.target is target:
+                return stop
+        return None
+
+    @property
+    def active_self_stop(self) -> SelfStop | None:
+        """Return the self stop of a currently driven target, if any."""
+        for stop in self.self_stopped:
+            if stop.target in self.active_targets:
+                return stop
+        return None
 
     @property
     def manual_active(self) -> bool:

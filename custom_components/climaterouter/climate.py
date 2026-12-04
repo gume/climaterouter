@@ -210,6 +210,10 @@ class RouterClimate(RouterEntity, ClimateEntity):
             return HVACMode.OFF
         if self._optimistic and desired.hvac_mode in (HVAC_HEAT, HVAC_COOL):
             return HVACMode(desired.hvac_mode)
+        if snapshot.active_self_stop is not None and desired.hvac_mode in (HVAC_HEAT, HVAC_COOL):
+            # The route is still selected; only the target stopped itself, so
+            # the proxy stays on in its own mode instead of mirroring the off.
+            return HVACMode(desired.hvac_mode)
         state = self._active_state
         if state is None or state.hvac_mode in (None, HVAC_OFF):
             return HVACMode.OFF
@@ -233,6 +237,10 @@ class RouterClimate(RouterEntity, ClimateEntity):
             return HVACAction.HEATING
         if "cooling" in actions:
             return HVACAction.COOLING
+        if snapshot.active_self_stop is not None:
+            # On, with the route kept, but the target stopped itself: the proxy
+            # is not heating until it comes back.
+            return HVACAction.OFF
         if actions:
             return HVACAction.IDLE
         return HVACAction.OFF
@@ -278,6 +286,7 @@ class RouterClimate(RouterEntity, ClimateEntity):
             "route_target": (snapshot.route_target.value if snapshot.route_target else "none"),
             "route_reason": snapshot.route_reason,
             "off_preset_active": snapshot.off_preset_active,
+            "self_stopped": [stop.to_dict() for stop in snapshot.self_stopped],
             "outdoor_temperature": snapshot.outdoor_temperature,
             "outdoor_sensor_stale": snapshot.outdoor_stale,
             "route_override": snapshot.route_override,
