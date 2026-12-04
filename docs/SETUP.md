@@ -110,11 +110,22 @@ restart. Manual mode ignores it: user moves always write, while scheduler/automa
 The synthetic `off` preset lets a scheduler that can only change presets switch the heating off. It is enabled in
 **Settings → Devices & services → ClimateRouter → Configure → Presets** and can be hidden again there.
 
-When **Keep ClimateRouter live when the off preset is used** is off (the default), the off preset behaves like an
-HVAC off command: the proxy turns off together with the underlying thermostat. When it is on, the preset turns off
-the underlying thermostat but keeps the proxy in its last live state (mode, setpoint and last action), so a
-scheduler that refuses to start while the climate is off can resume later. A new live command ends that hold and
-starts the target again.
+The off preset switches the underlying radiator/AC off and **keeps ClimateRouter itself on**. Nothing is copied
+from the underlying climates: the proxy keeps its own `hvac_mode` (`heat`, or `cool` in cooling season) and its own
+setpoint, and only switches its `hvac_action` to `off`. A scheduler that refuses to start while the climate is off
+therefore keeps working.
+
+While the off preset is active:
+
+- the underlying climates stay off; a target switched on directly is switched off again at the next evaluation;
+- moving the temperature dial only stores the new setpoint (no routing, no manual mode) so heating resumes at that
+  value later;
+- the next live command — a preset such as `eco` or `comfort`, a `heat`/`cool` mode change, or `turn_on` — ends the
+  off mode and starts the active climate again;
+- a real HVAC `off` command (`climate.set_hvac_mode` with `hvac_mode: off`, or `climate.turn_off`) is different: it
+  switches the underlying climates off **and** turns the proxy itself off.
+
+The off mode is stored, so a restart does not switch the targets back on.
 
 ## 5. Route override
 

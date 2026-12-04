@@ -1,6 +1,6 @@
 # Handover — ClimateRouter
 
-**Date:** 2026-11-13
+**Date:** 2026-12-04
 **Branch:** `main`
 **Relevant commits:**
 
@@ -155,7 +155,10 @@ pause switch can signal free instead of busy. **0.11.0** adds the labelled manua
 0.11.0: any user change starts manual mode, the decoupled off preset never copies an off state, `route_target`
 explains the last route while `active_target` is empty, and the config labels are clearer. **0.11.2** (`8dbe79d`)
 keeps an implicit manual start out of soft/hard read-only and repairs a stale runtime translation file on setup.
-None of 0.8.6–0.11.2 has been installed or live-verified yet.
+**0.12.0** (`0271c34`, `c2ac636`) makes the `off` preset a pure routing state that keeps the proxy on and copies
+nothing, drops the `off_preset_keeps_live_state` option, falls back to the radiator/AC sensor for the current
+temperature, and adopts the shared HomeNet heating brand artwork. None of 0.8.6–0.12.0 has been installed or
+live-verified yet.
 
 ---
 
@@ -354,6 +357,12 @@ The proxy entity (`climate.py`) delegates to coordinator methods. Important edge
   the command, and `hard` mirrors the real underlying state and dismisses commands. The value is persisted in the
   coordinator store and survives a restart. Manual mode always ignores it: user moves write normally, while
   scheduler/automation moves are always deferred.
+- **Off mode (the synthetic `off` preset).** It is a routing state, not a proxy state: `_async_apply_off_preset`
+  flips `_off_preset_active` and adapts nothing, `async_evaluate` returns early after `_async_stop_all()`, and the
+  entity shows its own desired `heat`/`cool` with `hvac_action: off`. A temperature-only command while off writes
+  the setpoint to the schedule baseline without starting manual mode or routing; a preset, `heat`/`cool` or
+  `turn_on` clears the flag and routes. A real HVAC `off` command still sets `desired.hvac_mode = off` and turns
+  the proxy off as well. See section 8.16.
 
 ### 3.3 Handover state machine
 
@@ -412,7 +421,9 @@ Events fired on the HA bus:
 - The proxy is available when at least one target is available.
 - `hvac_mode`, `target_temperature` and `preset_mode` are optimistic for `settle_time` seconds after a command,
   then mirror the active target.
-- `current_temperature` averages the active targets (one in normal operation).
+- `current_temperature` averages the active targets (one in normal operation). Without an active route (off mode,
+  before the first command) the proxy has no sensor of its own, so it takes the measurement from the underlying
+  thermostats: the radiator first, then the AC, otherwise nothing.
 - `hvac_modes` always contains `off`/`heat`; `cool` is offered when the AC target advertises it.
 - `fan_mode` and `fan_modes` come from the AC target. A fan change is stored in the desired state but only sent to
   an **active** AC; it is replayed on handover. Fan changes never start or extend manual mode.
@@ -1237,6 +1248,36 @@ filed names") is the only open item and is intentionally skipped for this batch.
       change used to lift soft/hard read-only. An explicit manual-mode request still bypasses read-only.
 - [x] Local suite 213 passed with the HA 2025.1.4 harness; the new translation tests also pass on the HA 2026.11.0
       harness. `ruff check .` and `ruff format --check .` are clean.
+
+### 8.16 0.12.0 off mode without copying, and the shared brand artwork
+
+- [x] The off preset no longer copies the active route state, and it no longer mirrors an `off` state into the
+      proxy (`0271c34` brand, `c2ac636` behaviour). It is now a routing flag: `_async_apply_off_preset` switches
+      the preset on, `async_evaluate` returns early after `_async_stop_all()`, and the entity keeps its own
+      `hvac_mode` (`heat`, or `cool` when the proxy is cooling) and its own setpoint. Only `hvac_action` becomes
+      `off`, which is what a stopped-but-on thermostat reports; `hvac_mode` stays on so a scheduler that refuses
+      to start while the climate is off keeps working.
+- [x] Nothing reacts while the mode is off: state changes on the targets do not adopt, do not raise conflicts and
+      do not route, and a target switched on directly is switched off again at the next evaluation.
+- [x] The dial keeps working. A temperature-only command during off mode writes the setpoint to the schedule
+      baseline and returns without starting manual mode or routing, so heating resumes at the value the user left
+      behind. The next live command (a preset such as `eco`/`comfort`, a `heat`/`cool` change, `turn_on`) clears
+      the flag and starts the active climate again — previously a preset after a coupled off preset left the proxy
+      off and routed nothing.
+- [x] A real HVAC `off` command is unchanged and still means "everything off": the targets stop **and** the proxy
+      reports `off`.
+- [x] `off_preset_keeps_live_state` is removed from the config/options model, the Presets section and the
+      translations, together with `OffPresetHold` and the persisted `last_live` snapshot. A stored 0.11.x
+      `off_preset` hold is migrated to `off_preset_active`, and a stale `off_preset_keeps_live_state` entry value is
+      simply ignored.
+- [x] Without an active route the proxy has no sensor of its own, so `current_temperature` now falls back to the
+      radiator sensor, then the AC, then nothing. Previously an inactive proxy with two targets showed no
+      temperature at all.
+- [x] `custom_components/climaterouter/brand/` and the `docs/logo*.svg|png` sources now carry the shared HomeNet
+      heating brand from `gume/multi2zone-heating`, byte-identical, with the README section describing it.
+- [x] Local suite 216 passed with the HA 2025.1.4 harness (`uv run --python 3.14 --with pytest --with
+      pytest-homeassistant-custom-component`); `ruff check .` and `ruff format --check .` are clean. Not verified in
+      the live instance yet.
 
 ---
 

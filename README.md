@@ -78,7 +78,7 @@ user-initiated commands; schedule and automation traffic keeps running. See
 | Single thermostat | Either the radiator or the AC may be omitted; the route is then fixed and all other features keep working. |
 | Read-only schedule control | Runtime select `select.<name>_read_only_mode` with `off`/`soft`/`hard`, changeable while the entry is configured. `soft` suppresses every underlying write while the proxy keeps showing the command; `hard` mirrors the real underlying state and dismisses commands. Manual mode is never read-only: user moves still write, while scheduler/automation moves are always deferred. |
 | Scheduler pause switch | Optional generic switch/`input_boolean` turned on while manual mode is active and off when it ends (for example Chauffage's pause switch). Enable `scheduler_pause_switch_invert` to signal the opposite: on while the schedule is free, off in manual mode. |
-| Off preset | Optional synthetic preset in the **Presets** options section. By default it behaves like an HVAC off command; enable **Keep ClimateRouter live when the off preset is used** to stop only the underlying thermostat and keep the proxy in its last live state (a workaround for schedulers that refuse to start while the climate is off). |
+| Off preset | Optional synthetic preset in the **Presets** options section. It switches the underlying climate off and keeps the proxy itself on: nothing is copied, `hvac_mode` stays `heat` and only `hvac_action` becomes `off`, so a scheduler that refuses to start while the climate is off keeps working. A new setpoint only moves the dial; the next live preset (`eco`, `comfort`, …) or mode change starts the active climate again. A real HVAC `off` command still switches the proxy off too. |
 | Temperature-based routing | Outdoor sensor plus optional `select` override; hysteresis and minimum dwell time. |
 | Safe handover | Route change is deferred until the old target is idle; old target is turned off before the new one starts. |
 | Manual mode | Moving the temperature/preset or `climaterouter.enter_manual_mode` starts proxy-owned manual mode with an optional timer; additional moves do not reset it. While it is active, scheduler/automation moves are remembered but not applied, and `return_to_schedule` (or timer expiry) returns to the latest schedule state. A direct user move on the VTherm card itself is adopted into manual mode. Survives handover/restart. |
@@ -138,6 +138,18 @@ The repository owner can run `scripts/release.sh` to see a release plan without 
 version from `manifest.json`, `const.py` and `pyproject.toml` (they must agree), lists the commits since the latest
 `v*` tag, includes the open items from `issues.txt`, and previews the generated release notes. `--push` runs the
 checks, pushes `main`, creates and pushes the `v<version>` tag, and creates the GitHub release.
+
+## Brand images
+
+`custom_components/climaterouter/brand/` carries `icon.png` (256x256), `logo.png` (512x256) and their `dark_`
+variants, which Home Assistant picks up without any configuration.
+
+The artwork is the shared HomeNet heating brand, taken unchanged from
+[`gume/multi2zone-heating`](https://github.com/gume/multi2zone-heating): a hand-drawn orange disk with a white
+house, a snowflake and flame inside it, and the `Home` / `NET` wordmark in the same orange (`#c66d31` on light
+backgrounds, `#d08756` on dark). The sources are kept in [`docs/logo.svg`](docs/logo.svg) (mark) and
+[`docs/logo-lockup.svg`](docs/logo-lockup.svg) (mark plus wordmark); the four PNGs in `brand/` are rendered from
+those two files with `rsvg-convert`.
 
 ## Documentation
 

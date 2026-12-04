@@ -74,8 +74,26 @@
   translation cache where that API exists, and logs a warning. The browser still has to reload once, because the
   frontend keeps integration-specific `options`/`config` translations in memory until a full page load.
 
+- [x] The off preset switched ClimateRouter itself off, because it copied the underlying state, and a preset after
+  it did not start the heating again.
+  Resolved in 0.12.0 (`c2ac636`). The off preset is now a routing state: it switches the underlying radiator/AC off
+  and leaves the proxy on with its own `hvac_mode` (`heat`) and setpoint, only reporting `hvac_action: off`.
+  Nothing is copied and no state change on the targets is reacted to. A temperature change only moves the dial
+  (no routing, no manual mode); the next preset (`eco`, `comfort`, …), mode change or `turn_on` starts the active
+  climate again. A real HVAC `off` command still switches the proxy off as well.
+- [x] The `off_preset_keeps_live_state` option is redundant once the off preset always keeps the proxy on.
+  Resolved in 0.12.0. The option, the `OffPresetHold` copy and the `last_live` snapshot are removed; a stored
+  0.11.x hold is migrated to `off_preset_active` and a stale option value is ignored.
+- [x] Without an active route the proxy showed no current temperature, although the underlying climates measure it.
+  Resolved in 0.12.0. `current_temperature` falls back to the radiator sensor, then the AC, then nothing.
+- [x] ClimateRouter still used the generic placeholder artwork instead of the heating brand.
+  Resolved in 0.12.0 (`0271c34`). The four brand PNGs and the `docs/logo*` sources are taken byte-identical from
+  `gume/multi2zone-heating` (HomeNet mark plus wordmark).
+
 ## Open
 
-- [ ] Install 0.11.2 in the test HA through the Marketplace, hard-reload the browser, and live-verify the clearer
-      labels, the detached `off` preset with all targets off, `route_target`, manual mode starting on a user
-      change, and the absence of the translation-repair warning in the log.
+- [ ] Install 0.12.0 in the test HA through the Marketplace, hard-reload the browser, and live-verify: the off
+      preset leaves `climate.climaterouter` on `heat` with `hvac_action: off` while both VTherms are off, a preset
+      (`eco`/`comfort`) starts the heating again, a dial move during off mode keeps the value without switching
+      anything on, a plain HVAC `off` still turns the proxy off, the same in cooling season, the radiator/AC
+      current-temperature fallback, and the new brand images in the integrations list.
