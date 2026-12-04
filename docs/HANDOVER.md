@@ -160,7 +160,11 @@ nothing, drops the `off_preset_keeps_live_state` option, falls back to the radia
 temperature, and adopts the shared HomeNet heating brand artwork. **0.12.1** renames the problem sensors after the
 checks they perform, so an `OK` state reads as a pass. **0.13.0** respects a target that switches itself off
 (auto start/stop, window, DHW inhibition, safety): the route and the proxy stay on with `hvac_action: off` and the
-target is picked up again when it returns. None of 0.8.6–0.13.0 has been installed or live-verified yet.
+target is picked up again when it returns. It also carries the 0.12.1 health-check rename. Tag/release `v0.13.0`
+was published on 2026-12-04 from `2031144` (annotated tag, GitHub release, full notes); it was cut with
+`scripts/release.sh --skip-checks` after `pytest` (73 passed, 1 integration test skipped without Home Assistant)
+and `ruff check`/`ruff format --check` passed locally, because this minimal checkout has no Home Assistant package
+for mypy. None of 0.8.6–0.13.0 has been installed or live-verified yet.
 
 ---
 
