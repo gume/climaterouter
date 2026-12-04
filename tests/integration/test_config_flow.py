@@ -42,7 +42,6 @@ from custom_components.climaterouter.const import (
     CONF_MIN_ROUTE_DWELL,
     CONF_NAME,
     CONF_OFF_PRESET_ENABLED,
-    CONF_OFF_PRESET_KEEPS_LIVE_STATE,
     CONF_OUTDOOR_SENSOR_ENTITY_ID,
     CONF_OUTDOOR_STALE_AFTER,
     CONF_RADIATOR_ENTITY_ID,
@@ -113,7 +112,7 @@ async def test_user_flow_creates_entry(hass) -> None:
     assert result["data"][CONF_AC_ENTITY_ID] == AC
     assert result["data"][CONF_OUTDOOR_SENSOR_ENTITY_ID] == OUTDOOR
     assert result["data"][CONF_OFF_PRESET_ENABLED] is True
-    assert result["data"][CONF_OFF_PRESET_KEEPS_LIVE_STATE] is False
+    assert "off_preset_keeps_live_state" not in result["data"]
     assert "basic" not in result["data"]
 
 
@@ -705,7 +704,7 @@ async def test_options_manual_section_saves_pause_switch(hass) -> None:
 
 
 async def test_options_presets_section_saves_off_preset_options(hass) -> None:
-    """The presets section persists the off preset and its live-state mode."""
+    """The presets section persists the off preset switch."""
     _set_entities(hass)
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -723,12 +722,9 @@ async def test_options_presets_section_saves_off_preset_options(hass) -> None:
     )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {
-            CONF_OFF_PRESET_ENABLED: True,
-            CONF_OFF_PRESET_KEEPS_LIVE_STATE: True,
-        },
+        {CONF_OFF_PRESET_ENABLED: True},
     )
 
     assert result["type"] is data_entry_flow.FlowResultType.MENU
     assert entry.data[CONF_OFF_PRESET_ENABLED] is True
-    assert entry.data[CONF_OFF_PRESET_KEEPS_LIVE_STATE] is True
+    assert "off_preset_keeps_live_state" not in entry.data

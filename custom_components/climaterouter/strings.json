@@ -73,12 +73,10 @@
             "name": "Presets",
             "description": "Synthetic presets offered by the ClimateRouter proxy.",
             "data": {
-              "off_preset_enabled": "Offer the off preset",
-              "off_preset_keeps_live_state": "Keep ClimateRouter on when the off preset is used"
+              "off_preset_enabled": "Offer the off preset"
             },
             "data_description": {
-              "off_preset_enabled": "Add off to the proxy preset list so a scheduler that can only change presets can stop the underlying climate.",
-              "off_preset_keeps_live_state": "Turn on so the off preset stops the underlying thermostat but keeps the proxy in its last heating/cooling state. This lets schedulers that refuse to start while the climate is off keep working. Turn off so the proxy turns off together with the underlying climate."
+              "off_preset_enabled": "Add off to the proxy preset list so a scheduler that can only change presets can stop the underlying climate. The off preset switches the underlying climates off but keeps ClimateRouter on in heat mode with the action off, so a scheduler that refuses to start while the climate is off keeps working. The next live preset or mode change starts the active climate again."
             }
           },
           "conflicts": {
@@ -207,12 +205,10 @@
             "name": "Presets",
             "description": "Synthetic presets offered by the ClimateRouter proxy.",
             "data": {
-              "off_preset_enabled": "Offer the off preset",
-              "off_preset_keeps_live_state": "Keep ClimateRouter on when the off preset is used"
+              "off_preset_enabled": "Offer the off preset"
             },
             "data_description": {
-              "off_preset_enabled": "Add off to the proxy preset list so a scheduler that can only change presets can stop the underlying climate.",
-              "off_preset_keeps_live_state": "Turn on so the off preset stops the underlying thermostat but keeps the proxy in its last heating/cooling state. This lets schedulers that refuse to start while the climate is off keep working. Turn off so the proxy turns off together with the underlying climate."
+              "off_preset_enabled": "Add off to the proxy preset list so a scheduler that can only change presets can stop the underlying climate. The off preset switches the underlying climates off but keeps ClimateRouter on in heat mode with the action off, so a scheduler that refuses to start while the climate is off keeps working. The next live preset or mode change starts the active climate again."
             }
           },
           "conflicts": {
@@ -372,12 +368,10 @@
         "title": "Presets",
         "description": "Synthetic presets offered by the ClimateRouter proxy.",
         "data": {
-          "off_preset_enabled": "Offer the off preset",
-          "off_preset_keeps_live_state": "Keep ClimateRouter on when the off preset is used"
+          "off_preset_enabled": "Offer the off preset"
         },
         "data_description": {
-          "off_preset_enabled": "Add off to the proxy preset list so a scheduler that can only change presets can stop the underlying climate.",
-          "off_preset_keeps_live_state": "Turn on so the off preset stops the underlying thermostat but keeps the proxy in its last heating/cooling state. This lets schedulers that refuse to start while the climate is off keep working. Turn off so the proxy turns off together with the underlying climate."
+          "off_preset_enabled": "Add off to the proxy preset list so a scheduler that can only change presets can stop the underlying climate. The off preset switches the underlying climates off but keeps ClimateRouter on in heat mode with the action off, so a scheduler that refuses to start while the climate is off keeps working. The next live preset or mode change starts the active climate again."
         }
       },
       "conflicts": {

@@ -86,7 +86,6 @@ from .models import (
     DesiredState,
     HandoverState,
     ManualMode,
-    OffPresetHold,
     RouteDecision,
     RouteInputs,
     RouterConfig,
@@ -129,10 +128,9 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
 
         self._baseline = DesiredState()
         self._desired = DesiredState()
-        self._last_live: DesiredState | None = None
         self._manual: ManualMode | None = None
         self._manual_unsub: Any | None = None
-        self._off_preset: OffPresetHold | None = None
+        self._off_preset_active = False
         self._off_preset_pending = False
         self._boost: BoostState | None = None
         self._boost_unsub: Any | None = None
@@ -370,70 +368,27 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             desired.preset_mode = None
 
     def _clear_off_preset(self) -> None:
-        """Drop a decoupled off-preset hold after a new live command."""
-        if self._off_preset is None and not self._off_preset_pending:
+        """Leave the off preset; the next live command routes again."""
+        if not self._off_preset_active and not self._off_preset_pending:
             return
-        self._off_preset = None
+        self._off_preset_active = False
         self._off_preset_pending = False
-        self._sync_desired()
 
-    def _off_preset_live_state(self) -> DesiredState:
-        """Return the live state to keep while the underlying targets are stopped.
+    def _activate_off_preset(self) -> None:
+        """Remember that only the underlying climates are off.
 
-        The decoupled off preset must never copy an ``off`` state into the
-        proxy: the proxy is supposed to stay live. When the targets are already
-        off, the last live state (or the last known setpoint) is reused instead,
-        and the off preset is simply shown as the proxy's preset.
+        Nothing is copied from the targets while this is active: no mode, no
+        setpoint, no action and no route. The proxy keeps the state it already
+        has, so a scheduler or the user can switch heating back on with a
+        preset such as eco or comfort.
         """
-        if self._manual is not None and self._manual.desired.hvac_mode in (
-            HVAC_HEAT,
-            HVAC_COOL,
-        ):
-            return self._manual.desired.copy()
-
-        active = self._single_active() or self._first_on_target()
-        if active is not None and self._states[active].hvac_mode not in (None, HVAC_OFF):
-            return self._adopt_desired(active)
-
-        # The targets are already off. Do not copy that off state: reuse the
-        # last live state so the proxy keeps heating/cooling while the off
-        # preset is active.
-        if self._last_live is not None:
-            return self._last_live.copy()
-        if not self._desired.is_empty and self._desired.hvac_mode in (HVAC_HEAT, HVAC_COOL):
-            return self._desired.copy()
-
-        source = active
-        if source is None:
-            source = next(
-                (target for target in self._configured_targets() if self._states[target].available),
-                None,
-            )
-        live = self._adopt_desired(source) if source is not None else DesiredState()
-        if live.hvac_mode in (None, HVAC_OFF):
-            # Nothing live was ever recorded. Keep the last known setpoint but
-            # present the proxy as heating so the off preset stays decoupled.
-            live.hvac_mode = HVAC_HEAT
-        return live
-
-    def _activate_off_preset_hold(self, desired: DesiredState | None = None) -> None:
-        """Keep the proxy live while the underlying targets are off."""
-        live = desired.copy() if desired is not None else self._off_preset_live_state()
-        target = self._single_active() or self._first_on_target() or self._last_route
-        action = self._states[target].hvac_action if target is not None else None
-        self._off_preset = OffPresetHold(
-            desired=live.copy(),
-            target=target,
-            hvac_action=action,
-        )
+        self._off_preset_active = True
         self._off_preset_pending = False
-        self._baseline = live.copy()
-        self._sync_desired()
 
     async def _async_apply_off_preset(self, context: Context | None) -> None:
-        """Apply the synthetic off preset, coupled or with a live proxy."""
-        if not (self.config.off_preset_enabled and self.config.off_preset_keeps_live_state):
-            # Coupled behaviour: the proxy follows the underlying climate off.
+        """Apply the synthetic off preset to the underlying climates."""
+        if not self.config.off_preset_enabled:
+            # A hidden preset stays a safe off command: everything stops.
             if self._defers_schedule_command(context):
                 self._baseline.hvac_mode = HVAC_OFF
             else:
@@ -447,15 +402,19 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             # A scheduler off during manual mode is remembered for the return
             # to schedule instead of stopping the manual session.
             self._off_preset_pending = True
-            self._baseline.hvac_mode = HVAC_OFF
             await self._async_command_received()
             return
 
-        live = self._off_preset_live_state()
-        self._activate_off_preset_hold(live)
+        if self._manual is not None:
+            # Keep the manual setpoint as the state the proxy shows, so
+            # heating resumes where the user left it.
+            self._baseline = self._manual.desired.copy()
+        elif self._baseline.hvac_mode in (None, HVAC_OFF):
+            # Nothing live is known yet. Never copy the off state from the
+            # targets: present the proxy as heating instead.
+            self._baseline.hvac_mode = HVAC_HEAT
         self._end_manual("off")
-        self._baseline = live.copy()
-        self._sync_desired()
+        self._activate_off_preset()
         await self._async_command_received()
 
     async def async_set_temperature(
@@ -471,6 +430,13 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             raise HomeAssistantError("No temperature, preset, or mode supplied")
         if preset_mode == PRESET_OFF:
             await self.async_set_preset_mode(PRESET_OFF, context=context)
+            return
+        if self._off_preset_active and hvac_mode is None and preset_mode is None:
+            # The dial keeps working while the off preset is active, but the
+            # new setpoint is only remembered: nothing is routed and manual
+            # mode does not start until the user picks a live mode again.
+            self._apply_setpoint(self._baseline, temperature=temperature, preset_mode=None)
+            await self._async_command_received()
             return
         self._clear_off_preset()
 
@@ -639,9 +605,6 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         # it, but the timer keeps running.
         if self._manual is not None:
             self._manual.desired.fan_mode = fan_mode
-        elif self._off_preset is not None:
-            self._off_preset.desired.fan_mode = fan_mode
-            self._sync_desired()
         else:
             self._baseline.fan_mode = fan_mode
         await self._async_command_received()
@@ -1077,15 +1040,11 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
         manual = self._manual
         pending_off = self._off_preset_pending
         self._off_preset_pending = False
-        if (
-            pending_off
-            and cause != "off"
-            and self.config.off_preset_enabled
-            and self.config.off_preset_keeps_live_state
-        ):
-            # A scheduler off preset arrived during manual mode. Keep the
-            # proxy live and stop the underlying targets once manual ends.
-            self._activate_off_preset_hold(manual.desired)
+        if pending_off and cause != "off" and self.config.off_preset_enabled:
+            # A scheduler off preset arrived during manual mode. The proxy
+            # keeps the manual state and only the underlying targets stop once
+            # manual mode ends.
+            self._activate_off_preset()
         if cause != "off" and self._baseline.is_empty:
             # No schedule command exists yet, so there is nothing to return to.
             # Keep the current manual state running instead of blanking the
@@ -1108,14 +1067,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
 
     def _sync_desired(self) -> None:
         """Recompute the effective desired state from baseline and manual mode."""
-        if self._off_preset is not None:
-            self._desired = self._off_preset.desired.copy()
-        else:
-            self._desired = self._baseline.with_manual_mode(self._manual)
-        if self._desired.hvac_mode in (HVAC_HEAT, HVAC_COOL):
-            # Remember the last live state. The decoupled off preset reuses it
-            # when the underlying thermostats are already off.
-            self._last_live = self._desired.copy()
+        self._desired = self._baseline.with_manual_mode(self._manual)
 
     async def _async_manual_expired(self, _now: datetime) -> None:
         self._cancel_manual_timer()
@@ -1580,9 +1532,11 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
                 self._publish()
                 return
 
-            if self._off_preset is not None:
-                # The decoupled off preset keeps the proxy live while the
-                # underlying targets are stopped.
+            if self._off_preset_active:
+                # The off preset stops the underlying climates and leaves the
+                # proxy itself on. Nothing is copied from the targets: no
+                # route, mode, setpoint or action, and no reaction to their
+                # state changes until the next live command.
                 await self._async_stop_all()
                 self._active_targets = frozenset()
                 self._pending_target = None
@@ -2597,11 +2551,7 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             targets=dict(self._states),
             hvac_modes=tuple(hvac_modes),
             preset_modes=tuple(sorted(presets)),
-            off_preset_active=self._off_preset is not None,
-            off_preset_target=(self._off_preset.target if self._off_preset is not None else None),
-            off_preset_hvac_action=(
-                self._off_preset.hvac_action if self._off_preset is not None else None
-            ),
+            off_preset_active=self._off_preset_active,
             fan_modes=ac.fan_modes if Target.AC in configured else (),
             min_temp=active_state.min_temp or 7.0,
             max_temp=active_state.max_temp or 35.0,
@@ -2695,25 +2645,13 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             boost = BoostState.from_dict(boost_data)
             if boost is not None and not boost.is_expired(dt_util.utcnow()):
                 self._boost = boost
-        off_preset_data = data.get("off_preset")
-        if (
-            isinstance(off_preset_data, dict)
-            and self.config.off_preset_enabled
-            and self.config.off_preset_keeps_live_state
-        ):
-            self._off_preset = OffPresetHold.from_dict(off_preset_data)
-        last_live = data.get("last_live")
-        if isinstance(last_live, dict):
-            restored = DesiredState.from_dict(last_live)
-            if restored.hvac_mode in (HVAC_HEAT, HVAC_COOL):
-                self._last_live = restored
-        if (
-            data.get("off_preset_pending") is True
-            and self._manual is not None
-            and self.config.off_preset_enabled
-            and self.config.off_preset_keeps_live_state
-        ):
-            self._off_preset_pending = True
+        # 0.11.x stored a copied "off_preset" hold. The off preset no longer
+        # copies anything, so a restored hold only means "the targets are off".
+        restored_hold = data.get("off_preset")
+        if data.get("off_preset_active") is True or isinstance(restored_hold, dict):
+            self._off_preset_active = self.config.off_preset_enabled
+        if data.get("off_preset_pending") is True and self._manual is not None:
+            self._off_preset_pending = self.config.off_preset_enabled
         self._sync_desired()
         last_route = data.get("last_route")
         if last_route in (Target.RADIATOR.value, Target.AC.value):
@@ -2742,9 +2680,8 @@ class ClimateRouterCoordinator(DataUpdateCoordinator[RouterSnapshot]):
             "version": STORAGE_VERSION,
             "desired": self._baseline.to_dict(),
             "manual_mode": self._manual.to_dict() if self._manual is not None else None,
-            "off_preset": self._off_preset.to_dict() if self._off_preset is not None else None,
+            "off_preset_active": self._off_preset_active,
             "off_preset_pending": self._off_preset_pending,
-            "last_live": self._last_live.to_dict() if self._last_live is not None else None,
             "boost": self._boost.to_dict() if self._boost is not None else None,
             "last_route": self._last_route.value if self._last_route else None,
             "last_handover": (self._last_handover.isoformat() if self._last_handover else None),

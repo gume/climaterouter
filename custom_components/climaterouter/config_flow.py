@@ -49,7 +49,6 @@ from .const import (
     CONF_NAME,
     CONF_OFF_CONFIRM_TIMEOUT,
     CONF_OFF_PRESET_ENABLED,
-    CONF_OFF_PRESET_KEEPS_LIVE_STATE,
     CONF_OUTDOOR_SENSOR_ENTITY_ID,
     CONF_OUTDOOR_STALE_AFTER,
     CONF_RADIATOR_ENTITY_ID,
@@ -75,7 +74,6 @@ from .models import (
     DEFAULT_MIN_ROUTE_DWELL,
     DEFAULT_OFF_CONFIRM_TIMEOUT,
     DEFAULT_OFF_PRESET_ENABLED,
-    DEFAULT_OFF_PRESET_KEEPS_LIVE_STATE,
     DEFAULT_OUTDOOR_STALE_AFTER,
     DEFAULT_SETTLE_TIME,
     DEFAULT_STARTUP_GRACE,
@@ -142,10 +140,6 @@ def _defaults(current: Mapping[str, Any] | None = None) -> dict[str, Any]:
         ),
         CONF_SCHEDULER_PAUSE_SWITCH_INVERT: current.get(CONF_SCHEDULER_PAUSE_SWITCH_INVERT, False),
         CONF_OFF_PRESET_ENABLED: current.get(CONF_OFF_PRESET_ENABLED, DEFAULT_OFF_PRESET_ENABLED),
-        CONF_OFF_PRESET_KEEPS_LIVE_STATE: current.get(
-            CONF_OFF_PRESET_KEEPS_LIVE_STATE,
-            DEFAULT_OFF_PRESET_KEEPS_LIVE_STATE,
-        ),
         CONF_TEMPERATURE_TOLERANCE: current.get(
             CONF_TEMPERATURE_TOLERANCE, DEFAULT_TEMPERATURE_TOLERANCE
         ),
@@ -289,10 +283,6 @@ def _presets_schema(defaults: Mapping[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_OFF_PRESET_ENABLED,
                 default=defaults[CONF_OFF_PRESET_ENABLED],
-            ): BooleanSelector(),
-            vol.Required(
-                CONF_OFF_PRESET_KEEPS_LIVE_STATE,
-                default=defaults[CONF_OFF_PRESET_KEEPS_LIVE_STATE],
             ): BooleanSelector(),
         }
     )

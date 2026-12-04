@@ -139,10 +139,6 @@ class RouterClimate(RouterEntity, ClimateEntity):
     @property
     def _active_state(self):
         snapshot = self._snapshot
-        if snapshot.off_preset_active and snapshot.off_preset_target is not None:
-            # Keep the last live target's current temperature visible while
-            # the decoupled off preset is active.
-            return snapshot.targets.get(snapshot.off_preset_target)
         target = snapshot.active_target
         if target is not None:
             return snapshot.targets.get(target)
@@ -165,16 +161,24 @@ class RouterClimate(RouterEntity, ClimateEntity):
                 values.append(state.current_temperature)
         if values:
             return round(sum(values) / len(values), 2)
-        return self._active_state.current_temperature if self._active_state else None
+        # The proxy has no sensor of its own. Without an active route (for
+        # example in the off mode) take the measurement from the underlying
+        # thermostats: the radiator first, then the AC, otherwise nothing.
+        for target in (Target.RADIATOR, Target.AC):
+            state = snapshot.targets.get(target)
+            if state is not None and state.current_temperature is not None:
+                return state.current_temperature
+        return None
 
     @property
     def native_target_temperature(self) -> float | None:
         desired = self._snapshot.desired
         if self._snapshot.off_preset_active:
+            # The off mode keeps the proxy's own setpoint: the dial stays
+            # usable and remembers the value for the next live command.
             if desired.setpoint_kind == SetpointKind.TEMPERATURE:
                 return desired.target_temperature
-            state = self._active_state
-            return state.target_temperature if state else None
+            return None
         if self._optimistic and desired.setpoint_kind == SetpointKind.TEMPERATURE:
             return desired.target_temperature
         state = self._active_state
@@ -215,11 +219,9 @@ class RouterClimate(RouterEntity, ClimateEntity):
     def hvac_action(self) -> HVACAction | None:
         snapshot = self._snapshot
         if snapshot.off_preset_active:
-            action = snapshot.off_preset_hvac_action
-            try:
-                return HVACAction(action) if action is not None else HVACAction.IDLE
-            except ValueError:
-                return HVACAction.IDLE
+            # Only the underlying climates are off; the proxy keeps its mode
+            # and reports the stopped action instead of copying the targets.
+            return HVACAction.OFF
         if not snapshot.hard_read_only and snapshot.desired.hvac_mode == HVAC_OFF:
             return HVACAction.OFF
         actions = [
@@ -276,10 +278,6 @@ class RouterClimate(RouterEntity, ClimateEntity):
             "route_target": (snapshot.route_target.value if snapshot.route_target else "none"),
             "route_reason": snapshot.route_reason,
             "off_preset_active": snapshot.off_preset_active,
-            "off_preset_target": (
-                snapshot.off_preset_target.value if snapshot.off_preset_target else None
-            ),
-            "off_preset_hvac_action": snapshot.off_preset_hvac_action,
             "outdoor_temperature": snapshot.outdoor_temperature,
             "outdoor_sensor_stale": snapshot.outdoor_stale,
             "route_override": snapshot.route_override,

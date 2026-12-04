@@ -1905,8 +1905,8 @@ async def test_inverted_pause_switch_signals_free_instead_of_busy(hass) -> None:
     assert len(turn_off) == 1
 
 
-async def test_off_preset_ends_manual_mode_for_a_user(hass) -> None:
-    """The off preset behaves like an HVAC off command from the UI."""
+async def test_off_preset_ends_manual_mode_and_stops_the_targets(hass) -> None:
+    """The off preset ends manual mode and switches the underlying climates off."""
     _entry, coordinator = await _setup(hass)
     await coordinator.async_set_temperature(temperature=20, hvac_mode=HVAC_HEAT)
     await coordinator.async_enter_manual_mode(temperature=22, duration_minutes=30, context=USER)
@@ -1917,49 +1917,20 @@ async def test_off_preset_ends_manual_mode_for_a_user(hass) -> None:
     await hass.async_block_till_done()
 
     assert coordinator.data.manual_mode is None
-    assert coordinator.data.desired.hvac_mode == HVAC_OFF
+    assert coordinator.data.off_preset_active is True
     assert coordinator.data.active_targets == frozenset()
-
-
-async def test_off_preset_is_deferred_for_a_scheduler_during_manual_mode(hass) -> None:
-    """A schedule off preset is remembered and applied when manual mode ends."""
-    _entry, coordinator = await _setup(hass)
-    await coordinator.async_set_temperature(temperature=20, hvac_mode=HVAC_HEAT)
-    await coordinator.async_enter_manual_mode(temperature=22, duration_minutes=30, context=USER)
-    await hass.async_block_till_done()
-
-    await coordinator.async_set_preset_mode(PRESET_OFF)
-    await hass.async_block_till_done()
-
-    assert coordinator.data.manual_mode is not None
-    assert coordinator.data.manual_mode.baseline.hvac_mode == HVAC_OFF
+    # The proxy keeps the manual setpoint and its heating mode instead of
+    # copying the off state from the targets.
     assert coordinator.data.desired.hvac_mode == HVAC_HEAT
-
-    await coordinator.async_return_to_schedule()
-    await hass.async_block_till_done()
-
-    assert coordinator.data.manual_mode is None
-    assert coordinator.data.desired.hvac_mode == HVAC_OFF
+    assert coordinator.data.desired.target_temperature == 22
 
 
-async def test_off_preset_can_be_disabled(hass) -> None:
-    """The synthetic off preset is only advertised when it is enabled."""
-    _entry, coordinator = await _setup(hass, off_preset_enabled=False)
-
-    assert PRESET_OFF not in coordinator.data.preset_modes
-
-    await coordinator.async_set_temperature(temperature=20, hvac_mode=HVAC_HEAT)
-    await coordinator.async_set_preset_mode(PRESET_OFF)
-    await hass.async_block_till_done()
-
-    # A direct off-preset call remains a safe off command even when hidden.
-    assert coordinator.data.desired.hvac_mode == HVAC_OFF
-
-
-async def test_decoupled_off_preset_keeps_the_proxy_live(hass) -> None:
-    """The off preset stops the target but keeps the proxy heating."""
-    _entry, coordinator = await _setup(hass, off_preset_keeps_live_state=True)
+async def test_off_preset_stops_the_targets_and_keeps_the_proxy_on(hass) -> None:
+    """The off preset mirrors nothing: mode stays heat, the action turns off."""
+    _entry, coordinator = await _setup(hass)
     calls = async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    async_mock_service(hass, "climate", "set_preset_mode")
 
     await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
     await hass.async_block_till_done()
@@ -1972,6 +1943,7 @@ async def test_decoupled_off_preset_keeps_the_proxy_live(hass) -> None:
             "hvac_modes": [HVAC_HEAT],
             "hvac_action": "heating",
             "temperature": 21,
+            "current_temperature": 19.5,
             "min_temp": 7,
             "max_temp": 35,
         },
@@ -1982,10 +1954,10 @@ async def test_decoupled_off_preset_keeps_the_proxy_live(hass) -> None:
     await hass.async_block_till_done()
 
     assert coordinator.data.off_preset_active is True
-    assert coordinator.data.off_preset_target is Target.RADIATOR
     assert coordinator.data.desired.hvac_mode == HVAC_HEAT
     assert coordinator.data.desired.target_temperature == 21
     assert coordinator.data.active_targets == frozenset()
+    assert coordinator.data.route_reason == "off_preset"
     assert any(
         call.data.get("entity_id") == RADIATOR and call.data.get("hvac_mode") == HVAC_OFF
         for call in calls
@@ -1994,35 +1966,94 @@ async def test_decoupled_off_preset_keeps_the_proxy_live(hass) -> None:
     climate = hass.states.get(coordinator.climate_entity_id)
     assert climate is not None
     assert climate.state == HVAC_HEAT
+    assert climate.attributes["hvac_action"] == "off"
     assert climate.attributes["preset_mode"] == PRESET_OFF
-    assert climate.attributes["off_preset_active"] is True
     assert climate.attributes["temperature"] == 21
+    assert climate.attributes["off_preset_active"] is True
 
-    # A new live command resumes the underlying target and drops the hold.
-    await coordinator.async_set_temperature(temperature=22)
+
+async def test_off_preset_keeps_the_dial_without_routing(hass) -> None:
+    """A new setpoint is remembered while off, but nothing is routed."""
+    _entry, coordinator = await _setup(hass)
+    calls = async_mock_service(hass, "climate", "set_temperature")
+    async_mock_service(hass, "climate", "set_hvac_mode")
+
+    await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
+    await hass.async_block_till_done()
+    await coordinator.async_set_preset_mode(PRESET_OFF)
+    await hass.async_block_till_done()
+    calls.clear()
+
+    await coordinator.async_set_temperature(temperature=23, context=USER)
+    await hass.async_block_till_done()
+
+    assert coordinator.data.off_preset_active is True
+    assert coordinator.data.desired.target_temperature == 23
+    assert coordinator.data.active_targets == frozenset()
+    assert coordinator.data.manual_mode is None
+    assert calls == []
+
+    climate = hass.states.get(coordinator.climate_entity_id)
+    assert climate is not None
+    assert climate.attributes["temperature"] == 23
+
+
+async def test_off_preset_returns_to_heating_on_the_next_preset(hass) -> None:
+    """A live preset such as comfort starts the active climate again."""
+    _entry, coordinator = await _setup(hass)
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+    async_mock_service(hass, "climate", "set_preset_mode")
+
+    await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
+    await hass.async_block_till_done()
+    await coordinator.async_set_preset_mode(PRESET_OFF)
+    await hass.async_block_till_done()
+    assert coordinator.data.active_targets == frozenset()
+
+    await coordinator.async_set_preset_mode("comfort")
     await hass.async_block_till_done()
 
     assert coordinator.data.off_preset_active is False
     assert coordinator.data.desired.hvac_mode == HVAC_HEAT
-    assert coordinator.data.desired.target_temperature == 22
+    assert coordinator.data.desired.preset_mode == "comfort"
     assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
 
 
-async def test_decoupled_off_preset_keeps_live_when_targets_are_already_off(hass) -> None:
-    """The off preset never copies an off state into the live proxy."""
-    _entry, coordinator = await _setup(hass, off_preset_keeps_live_state=True)
+async def test_off_preset_returns_to_heating_on_a_mode_change(hass) -> None:
+    """Switching the proxy back to heat routes to the active climate."""
+    _entry, coordinator = await _setup(hass)
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "climate", "set_temperature")
+
     await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
     await hass.async_block_till_done()
-    assert coordinator.data.desired.hvac_mode == HVAC_HEAT
+    await coordinator.async_set_preset_mode(PRESET_OFF)
+    await hass.async_block_till_done()
+    assert coordinator.data.active_targets == frozenset()
 
-    # The underlying VTherm has already switched itself off. The off preset
-    # must keep the proxy live instead of adopting that off state.
+    await coordinator.async_turn_on(context=USER)
+    await hass.async_block_till_done()
+
+    assert coordinator.data.off_preset_active is False
+    assert coordinator.data.active_targets == frozenset({Target.RADIATOR})
+
+
+async def test_off_preset_never_copies_an_off_state_from_the_targets(hass) -> None:
+    """The proxy stays on even when the underlying climate is already off."""
+    _entry, coordinator = await _setup(hass)
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
+    await hass.async_block_till_done()
+
+    # The underlying VTherm switched itself off. That must not reach the proxy.
     hass.states.async_set(
         RADIATOR,
         HVAC_OFF,
         {
             "hvac_modes": [HVAC_HEAT],
             "temperature": 21,
+            "current_temperature": 19.0,
             "min_temp": 7,
             "max_temp": 35,
         },
@@ -2043,11 +2074,29 @@ async def test_decoupled_off_preset_keeps_live_when_targets_are_already_off(hass
     assert climate.attributes["preset_mode"] == PRESET_OFF
     assert climate.attributes["active_target"] == "none"
     assert climate.attributes["route_target"] == "radiator"
+    # Without an active route the radiator sensor provides the temperature.
+    assert climate.attributes["current_temperature"] == 19.0
 
 
-async def test_deferred_decoupled_off_preset_starts_after_manual_mode(hass) -> None:
-    """A scheduler off during manual mode holds the live state on return."""
-    _entry, coordinator = await _setup(hass, off_preset_keeps_live_state=True)
+async def test_off_preset_can_be_disabled(hass) -> None:
+    """The synthetic off preset is only advertised when it is enabled."""
+    _entry, coordinator = await _setup(hass, off_preset_enabled=False)
+
+    assert PRESET_OFF not in coordinator.data.preset_modes
+
+    await coordinator.async_set_temperature(temperature=20, hvac_mode=HVAC_HEAT)
+    await coordinator.async_set_preset_mode(PRESET_OFF)
+    await hass.async_block_till_done()
+
+    # A direct off-preset call remains a safe off command even when hidden.
+    assert coordinator.data.off_preset_active is False
+    assert coordinator.data.desired.hvac_mode == HVAC_OFF
+
+
+async def test_off_preset_is_deferred_for_a_scheduler_during_manual_mode(hass) -> None:
+    """A schedule off preset is remembered and applied when manual mode ends."""
+    _entry, coordinator = await _setup(hass)
+    async_mock_service(hass, "climate", "set_hvac_mode")
     await coordinator.async_set_temperature(temperature=20, hvac_mode=HVAC_HEAT)
     await coordinator.async_enter_manual_mode(temperature=22, duration_minutes=30, context=USER)
     await hass.async_block_till_done()
@@ -2055,8 +2104,10 @@ async def test_deferred_decoupled_off_preset_starts_after_manual_mode(hass) -> N
     await coordinator.async_set_preset_mode(PRESET_OFF)
     await hass.async_block_till_done()
 
+    # Manual mode keeps heating; the off preset only takes effect afterwards.
     assert coordinator.data.manual_mode is not None
     assert coordinator.data.off_preset_active is False
+    assert coordinator.data.desired.hvac_mode == HVAC_HEAT
 
     await coordinator.async_return_to_schedule()
     await hass.async_block_till_done()
@@ -2064,13 +2115,13 @@ async def test_deferred_decoupled_off_preset_starts_after_manual_mode(hass) -> N
     assert coordinator.data.manual_mode is None
     assert coordinator.data.off_preset_active is True
     assert coordinator.data.desired.hvac_mode == HVAC_HEAT
-    assert coordinator.data.desired.target_temperature == 22
     assert coordinator.data.active_targets == frozenset()
 
 
-async def test_decoupled_off_preset_hold_survives_reload(hass) -> None:
-    """The live proxy hold is restored without re-enabling the target."""
-    entry, coordinator = await _setup(hass, off_preset_keeps_live_state=True)
+async def test_off_preset_survives_a_reload_without_re_enabling_the_target(hass) -> None:
+    """The off mode is restored after a restart and never starts a target."""
+    entry, coordinator = await _setup(hass)
+    async_mock_service(hass, "climate", "set_hvac_mode")
     await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
     await hass.async_block_till_done()
     await coordinator.async_set_preset_mode(PRESET_OFF)
@@ -2082,10 +2133,29 @@ async def test_decoupled_off_preset_hold_survives_reload(hass) -> None:
     reloaded = entry.runtime_data
     assert reloaded is not coordinator
     assert reloaded.data.off_preset_active is True
-    assert reloaded.data.off_preset_target is Target.RADIATOR
     assert reloaded.data.desired.hvac_mode == HVAC_HEAT
     assert reloaded.data.desired.target_temperature == 21
     assert reloaded.data.active_targets == frozenset()
+
+
+async def test_hvac_off_still_turns_the_proxy_off(hass) -> None:
+    """An explicit HVAC off is different from the off preset: everything stops."""
+    _entry, coordinator = await _setup(hass)
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    await coordinator.async_set_temperature(temperature=21, hvac_mode=HVAC_HEAT)
+    await hass.async_block_till_done()
+
+    await coordinator.async_set_hvac_mode(HVAC_OFF, context=USER)
+    await hass.async_block_till_done()
+
+    assert coordinator.data.off_preset_active is False
+    assert coordinator.data.desired.hvac_mode == HVAC_OFF
+    assert coordinator.data.active_targets == frozenset()
+
+    climate = hass.states.get(coordinator.climate_entity_id)
+    assert climate is not None
+    assert climate.state == HVAC_OFF
+    assert climate.attributes["hvac_action"] == "off"
 
 
 async def test_single_climate_routes_to_the_only_target(hass) -> None:

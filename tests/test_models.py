@@ -12,7 +12,6 @@ from climaterouter.models import (
     Conflict,
     DesiredState,
     ManualMode,
-    OffPresetHold,
     RouterConfig,
     RouterSnapshot,
     SetpointKind,
@@ -270,38 +269,18 @@ def test_router_config_read_only_defaults_and_invalid_values() -> None:
 
 
 def test_router_config_parses_off_preset_settings() -> None:
-    config = RouterConfig.from_mapping(
-        {
-            "off_preset_enabled": "on",
-            "off_preset_keeps_live_state": "yes",
-        }
-    )
+    config = RouterConfig.from_mapping({"off_preset_enabled": "on"})
     assert config.off_preset_enabled is True
-    assert config.off_preset_keeps_live_state is True
 
 
 def test_router_config_off_preset_defaults() -> None:
     config = RouterConfig.from_mapping({})
     assert config.off_preset_enabled is True
-    assert config.off_preset_keeps_live_state is False
 
-
-def test_off_preset_hold_serialization_round_trips() -> None:
-    hold = OffPresetHold(
-        desired=DesiredState(
-            hvac_mode="heat",
-            setpoint_kind=SetpointKind.TEMPERATURE,
-            target_temperature=21.0,
-        ),
-        target=Target.RADIATOR,
-        hvac_action="heating",
-    )
-    restored = OffPresetHold.from_dict(hold.to_dict())
-    assert restored is not None
-    assert restored.desired.hvac_mode == "heat"
-    assert restored.desired.target_temperature == 21.0
-    assert restored.target is Target.RADIATOR
-    assert restored.hvac_action == "heating"
+    # The 0.11.x keeps-live flag is gone: the off preset always keeps the
+    # proxy on, so a stale stored value must not be picked up again.
+    stale = RouterConfig.from_mapping({"off_preset_keeps_live_state": "yes"})
+    assert not hasattr(stale, "off_preset_keeps_live_state")
 
 
 def test_router_config_configured_targets_and_single_target() -> None:

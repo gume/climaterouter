@@ -455,3 +455,33 @@ async def test_climate_hides_the_off_preset_when_disabled(hass) -> None:
     state = hass.states.get(coordinator.climate_entity_id)
     assert state is not None
     assert "off" not in state.attributes["preset_modes"]
+
+
+async def test_current_temperature_falls_back_to_the_underlying_sensors(hass) -> None:
+    """The proxy reads the radiator sensor first, then the AC, otherwise nothing."""
+    _entry, coordinator = await _setup(hass)
+
+    state = hass.states.get(coordinator.climate_entity_id)
+    assert state is not None
+    # Neither target reports a measurement, so the proxy shows nothing.
+    assert state.attributes.get("current_temperature") is None
+
+    # An AC measurement alone is used while the radiator has none.
+    hass.states.async_set(
+        AC,
+        STATE_OFF,
+        {"hvac_modes": [HVAC_HEAT, "cool"], "current_temperature": 17.5},
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(coordinator.climate_entity_id)
+    assert state.attributes.get("current_temperature") == 17.5
+
+    # The radiator wins as soon as it reports a measurement of its own.
+    hass.states.async_set(
+        RADIATOR,
+        STATE_OFF,
+        {"hvac_modes": [HVAC_HEAT], "current_temperature": 19.5},
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(coordinator.climate_entity_id)
+    assert state.attributes.get("current_temperature") == 19.5
