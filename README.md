@@ -92,14 +92,20 @@ user-initiated commands; schedule and automation traffic keeps running. See
 
 ## Planned entities
 
+A problem sensor reads `OK` while it is off, so the health checks are named after the check they perform and
+not after the fault they report: `Outdoor sensor check: OK` instead of the misleading `Outdoor sensor stale:
+OK`. The renames were done in 0.12.1; an entry that already registered the entities keeps its entity ids and
+only sees the new friendly names.
+
 - `climate.climaterouter` — the only climate entity Scheduler should use.
 - `binary_sensor.climaterouter_radiator_active` / `_ac_active` — which route target is selected and on.
 - `binary_sensor.climaterouter_heating` / `_cooling` — actual action of the active target.
 - `binary_sensor.climaterouter_handover_pending` — route change waiting for the old target to become idle.
 - `binary_sensor.climaterouter_manual_mode` — proxy-owned manual mode is active.
 - `binary_sensor.climaterouter_boost_active` — both targets are active for a bounded boost.
-- `binary_sensor.climaterouter_conflict` — an underlying VTherm or input is inconsistent with the proxy.
-- `binary_sensor.climaterouter_outdoor_sensor_stale` — outdoor temperature is unavailable or stale.
+- `binary_sensor.climaterouter_conflict_check` — an underlying VTherm or input is inconsistent with the proxy.
+- `binary_sensor.climaterouter_outdoor_sensor_check` — outdoor temperature is unavailable or stale.
+- `binary_sensor.climaterouter_targets_agree` — the radiator and AC setpoints/presets differ from each other.
 - `binary_sensor.climaterouter_ready` — startup reconciliation is complete.
 - `sensor.climaterouter_active_target` — `radiator`, `ac`, `both`, or `none`.
 - `sensor.climaterouter_pending_target` — pending handover target.
@@ -110,6 +116,8 @@ user-initiated commands; schedule and automation traffic keeps running. See
 - `sensor.climaterouter_boost_remaining` — minutes left in boost (`0` when boost is inactive).
 - `sensor.climaterouter_last_handover` — timestamp of the last completed handover.
 - `sensor.climaterouter_conflict_count` — diagnostic conflict counter.
+- `sensor.climaterouter_conflict_detail` / `_target_mismatch_detail` — why a check flags a problem (`none`
+  when the check passes), with the raw values as attributes.
 - `select.climaterouter_read_only_mode` — runtime `off` / `soft` / `hard` schedule-write guard.
 - `select.climaterouter_route_override` — `auto` / `radiator` / `ac` (manual route override).
 - `switch.climaterouter_manual_mode` — enter manual mode / return to schedule.

@@ -157,8 +157,9 @@ explains the last route while `active_target` is empty, and the config labels ar
 keeps an implicit manual start out of soft/hard read-only and repairs a stale runtime translation file on setup.
 **0.12.0** (`0271c34`, `c2ac636`) makes the `off` preset a pure routing state that keeps the proxy on and copies
 nothing, drops the `off_preset_keeps_live_state` option, falls back to the radiator/AC sensor for the current
-temperature, and adopts the shared HomeNet heating brand artwork. None of 0.8.6–0.12.0 has been installed or
-live-verified yet.
+temperature, and adopts the shared HomeNet heating brand artwork. **0.12.1** renames the problem sensors after the
+checks they perform, so an `OK` state reads as a pass. None of 0.8.6–0.12.1 has been installed or live-verified
+yet.
 
 ---
 
@@ -431,6 +432,8 @@ Events fired on the HA bus:
 - `min_temp`, `max_temp` and `target_temperature_step` come from the active target (or the AC/first available one).
 - `sensor.<name>_active_target` and `sensor.<name>_pending_target` use a state-dependent icon (`mdi:radiator` for
   radiator, `mdi:air-conditioner` for AC, `mdi:hvac` for both, `mdi:hvac-off` for none) instead of the generic eye.
+- The problem binary sensors are named after the check they perform, never after the fault they report, because a
+  problem sensor shows `OK` while it is off: `Conflict check`, `Outdoor sensor check` and `Targets agree` (0.12.1).
 
 ### 3.6 Manual mode (proxy-owned)
 
@@ -1278,6 +1281,22 @@ filed names") is the only open item and is intentionally skipped for this batch.
 - [x] Local suite 216 passed with the HA 2025.1.4 harness (`uv run --python 3.14 --with pytest --with
       pytest-homeassistant-custom-component`); `ruff check .` and `ruff format --check .` are clean. Not verified in
       the live instance yet.
+
+### 8.17 0.12.1 health checks named after the check
+
+- [x] A `problem` binary sensor renders `OK` while it is off, so `Outdoor sensor stale: OK` read as though the
+      sensor were stale. The three health checks are now named after the check they perform, matching the
+      multi2zone-heating convention: `Conflict check` (was `Conflict`), `Outdoor sensor check` (was
+      `Outdoor sensor stale`) and `Targets agree` (was `Target mismatch`). The docstring in `binary_sensor.py`
+      records the rule.
+- [x] Device classes, unique ids and the meaning of the on state are unchanged, so an installed entry keeps the
+      entity ids it already registered and only sees the new friendly names. A fresh entry gets
+      `binary_sensor.<name>_conflict_check`, `_outdoor_sensor_check` and `_targets_agree`.
+- [x] `test_problem_sensors_are_named_after_the_check` pins the three names, the untouched unique ids and the
+      `problem` device class. README (both files) lists the new entity ids and explains the naming rule.
+      Implemented in `6247165`.
+- [x] Local suite 217 passed with the HA 2025.1.4 harness; `ruff check .` and `ruff format --check .` clean. Not
+      verified in the live instance yet.
 
 ---
 

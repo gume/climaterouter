@@ -43,11 +43,11 @@ calls `versatile_thermostat.lock`/`unlock` on the card entity, which a proxy can
 | `switch.<name>_manual_mode` | Enter manual mode / return to the schedule. |
 | `select.<name>_manual_timer` | Choose a timer length or `off`; always available and shows `off` (crossed-out timer icon) when unused. |
 | `binary_sensor.<name>_boost_active` | Both targets are active during a bounded boost. |
-| `binary_sensor.<name>_conflict` | An underlying VTherm differs from the expected state. |
+| `binary_sensor.<name>_conflict_check` | An underlying VTherm differs from the expected state. |
 | `sensor.<name>_conflict_detail` | Human-readable summary of the active conflicts; attributes contain the full conflict list. |
 | `sensor.<name>_conflict_count` | Total conflicts detected since startup. |
 | `sensor.<name>_target_mismatch_detail` | Why the radiator and AC differ from each other (setpoint/preset, plus off/unavailable state), with both values as attributes. |
-| `binary_sensor.<name>_target_mismatch` | The radiator and AC setpoints or presets differ (diagnostic). |
+| `binary_sensor.<name>_targets_agree` | The radiator and AC setpoints or presets differ (diagnostic). |
 | `sensor.<name>_boost_remaining` | Whole minutes left in boost. |
 | `select.<name>_route_override` | Force `auto`, `radiator` or `ac`. |
 | `button.<name>_recalculate_route` | Re-evaluate immediately. |
@@ -55,7 +55,13 @@ calls `versatile_thermostat.lock`/`unlock` on the card entity, which a proxy can
 | `button.<name>_clear_conflicts` | Acknowledge and clear current conflicts. |
 | `button.<name>_force_handover` | Finish a pending handover without waiting for the old target to idle. |
 | `lock.<name>_lock` | Optional accidental-touch UI lock (user commands only). |
+| `binary_sensor.<name>_outdoor_sensor_check` | Outdoor temperature is missing, unusable or stale (diagnostic). |
 | `sensor.<name>_outdoor_temperature` | Outdoor value the router used. |
+
+A problem sensor reads `OK` while it is off, so the health checks are named after the check they perform and
+not after the fault they report (`Outdoor sensor check: OK`, not `Outdoor sensor stale: OK`). The device
+classes and the unique ids are unchanged, so an installed entry keeps the entity ids it already registered and
+only sees the new friendly names.
 
 ## Services
 

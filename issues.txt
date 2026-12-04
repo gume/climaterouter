@@ -90,10 +90,19 @@
   Resolved in 0.12.0 (`0271c34`). The four brand PNGs and the `docs/logo*` sources are taken byte-identical from
   `gume/multi2zone-heating` (HomeNet mark plus wordmark).
 
+- [x] A problem sensor reads `OK` while it is off, so "Outdoor sensor stale: OK" read as though the sensor were
+  stale; the other health checks had the same problem.
+  Resolved in 0.12.1. The three problem sensors are named after the check they perform, like multi2zone-heating:
+  `Conflict check` (was `Conflict`), `Outdoor sensor check` (was `Outdoor sensor stale`) and `Targets agree` (was
+  `Target mismatch`). Device classes and unique ids are untouched, so an installed entry keeps its entity ids and
+  only sees the new friendly names; a fresh entry gets `_conflict_check`, `_outdoor_sensor_check` and
+  `_targets_agree`.
+
 ## Open
 
-- [ ] Install 0.12.0 in the test HA through the Marketplace, hard-reload the browser, and live-verify: the off
+- [ ] Install 0.12.1 in the test HA through the Marketplace, hard-reload the browser, and live-verify: the off
       preset leaves `climate.climaterouter` on `heat` with `hvac_action: off` while both VTherms are off, a preset
       (`eco`/`comfort`) starts the heating again, a dial move during off mode keeps the value without switching
       anything on, a plain HVAC `off` still turns the proxy off, the same in cooling season, the radiator/AC
-      current-temperature fallback, and the new brand images in the integrations list.
+      current-temperature fallback, and the new brand images in the integrations list; then check that the three
+      health checks read `Conflict check`, `Outdoor sensor check` and `Targets agree`.
